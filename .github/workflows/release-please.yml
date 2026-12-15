@@ -93,7 +93,7 @@ jobs:
       - name: Build and validate distributions
         run: |
           uv build --out-dir dist
-          uvx twine check dist/*
+          uvx twine@7.0.0 check dist/*
       - name: Attach distributions to the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
