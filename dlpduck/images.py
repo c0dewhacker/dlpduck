@@ -95,10 +95,31 @@ def _dpi(info: dict) -> tuple[float, float]:
 
 
 def _frames(data: bytes, *, max_pages: int, max_pixels: int) -> list[_Frame]:
+    from PIL import Image
+
+    # Pillow refuses any image over about twice its own MAX_IMAGE_PIXELS
+    # (~179 MP) with DecompressionBombError — which is neither OSError nor
+    # ValueError, and fires before the configured limit below is ever
+    # consulted. So a limit set above Pillow's was silently overridden,
+    # and a file over it escaped as an unhandled error (retried on every
+    # poll in-process). The configured limit is checked from each frame's
+    # header before any pixel is decoded, so Pillow's is switched off for
+    # the duration and restored after.
+    previous = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = None
+    try:
+        return _read_frames(data, max_pages=max_pages, max_pixels=max_pixels)
+    finally:
+        Image.MAX_IMAGE_PIXELS = previous
+
+
+def _read_frames(data: bytes, *, max_pages: int, max_pixels: int) -> list[_Frame]:
     from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
     try:
         image = Image.open(io.BytesIO(data))
+    except Image.DecompressionBombError as exc:  # defensive: the limit is off above
+        raise DocumentTooLarge(f"image is too large to decode: {exc}") from None
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise UnreadableImage(f"not a readable image: {exc}") from None
 

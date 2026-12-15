@@ -60,6 +60,23 @@ def _pdf(path: Path, lines: list[str]) -> Path:
     return write_pdf(path, lines)
 
 
+def test_scan_reports_a_document_over_the_page_limit(env, runner):
+    from tests.pdf_factory import blank_pdf
+
+    config = env["config"]
+    config.write_text(config.read_text().replace(
+        "extraction:", "limits:\n  max_pages: 2\nextraction:", 1
+    ))
+    pdf = env["tmp"] / "long.pdf"
+    pdf.write_bytes(blank_pdf([(595, 842)] * 3))
+
+    result = runner.invoke(main, ["scan", str(pdf), "--config", str(config)])
+
+    assert result.exit_code == 1
+    assert "3 pages" in result.output and "page_count_exceeds_limit" in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
 def _ingest(env, runner, name="doc.pdf", lines=("An ordinary memo.",)) -> str:
     """Run one document through the real pipeline and return its job id."""
     from dlpduck.config import load_config

@@ -93,52 +93,61 @@ class TestLimitsAreEnforced:
             pipeline.claim(pdf, None, config.destination.work_dir / "_processing")
 
     def test_an_oversized_file_is_refused_without_being_read(self, tmp_path, monkeypatch):
-        """The stat check and the bounded read are not redundant.
+        """The stat check is what stops the daemon reading `max_bytes` of a
+        file someone dropped in a semi-trusted folder before deciding it was
+        too big. Judged by memory, not by spying on a call: a spy on the
+        builtin `open` here never fired, because the file is read through
+        os.open, so this passed whether or not the file was read.
 
-        Mutation testing showed removing the stat check changes nothing
-        the suite could see — the bounded read still refuses — which is
-        defence in depth working, but left the stat check's own purpose
-        untested. It is what stops the daemon reading 200MB of a 500GB
-        file someone dropped in a semi-trusted folder before deciding it
-        was too big. Anyone tidying it away as "redundant" should have a
-        test tell them otherwise.
+        The file is sparse (no disk used) and 80 MB against a 50 MB limit;
+        reading `limit + 1` bytes of it first allocates ~50 MB.
         """
+        import tracemalloc
+
         monkeypatch.setenv("DLPDUCK_HMAC_KEY", "test-key-not-for-production")
-        config = Config.model_validate(_config_dict(tmp_path, limits={"max_bytes": 500}))
+        config = Config.model_validate(
+            _config_dict(tmp_path, limits={"max_bytes": 50_000_000})
+        )
         pipeline = Pipeline(config)
-        pdf = _pdf(config.source.path / "big.pdf", ["x" * 200] * 40)
-        assert pdf.stat().st_size > 500
+        pdf = config.source.path / "big.pdf"
+        with open(pdf, "wb") as f:
+            f.truncate(80_000_000)
 
-        opened: list[str] = []
-        real_open = open
+        tracemalloc.start()
+        try:
+            with pytest.raises(DocumentTooLarge):
+                pipeline.claim(pdf, None, config.destination.work_dir / "_processing")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
 
-        def spy(file, *args, **kwargs):
-            opened.append(str(file))
-            return real_open(file, *args, **kwargs)
-
-        monkeypatch.setattr("dlpduck.pipeline.open", spy, raising=False)
-
-        with pytest.raises(DocumentTooLarge):
-            pipeline.claim(pdf, None, config.destination.work_dir / "_processing")
-
-        assert str(pdf) not in opened, "the file was read before being refused on size"
+        assert peak < 5_000_000, f"{peak} bytes allocated before refusing on size"
 
     def test_a_file_that_grows_after_the_stat_still_cannot_exceed_the_limit(
         self, tmp_path, monkeypatch
     ):
         """The limit is enforced against what is actually read, not against
-        an earlier stat() that a still-writing producer can invalidate."""
+        an earlier fstat() that a still-writing producer can invalidate.
+
+        The stat is made to report a small size for a file that is really
+        over the limit — what a producer still writing would look like
+        between the stat and the read. (This used to patch Path.stat, which
+        the read path does not use, so the file was refused on its honest
+        size and growth was never exercised.)
+        """
+        import os
+
         monkeypatch.setenv("DLPDUCK_HMAC_KEY", "test-key-not-for-production")
         config = Config.model_validate(_config_dict(tmp_path, limits={"max_bytes": 2000}))
         pipeline = Pipeline(config)
         pdf = _pdf(tmp_path / "grows.pdf", ["small"])
+        pdf.write_bytes(pdf.read_bytes() + b"\x00" * 5000)  # now well over the limit
+        grown = pdf.stat().st_size
+        assert grown > 2000
 
-        real_stat = Path.stat
+        real_fstat = os.fstat
 
         class _UndersizedStat:
-            """Reports a small size but otherwise behaves like the real
-            stat — pathlib routes is_symlink() through here too."""
-
             def __init__(self, real):
                 self._real = real
                 self.st_size = 10
@@ -146,18 +155,13 @@ class TestLimitsAreEnforced:
             def __getattr__(self, name):
                 return getattr(self._real, name)
 
-        def _lying_stat(self, *args, **kwargs):
-            result = real_stat(self, *args, **kwargs)
-            if self.name == "grows.pdf" and kwargs.get("follow_symlinks", True):
-                # Pretend it was under the limit at check time, then let the
-                # real (larger) file be what read() actually sees.
-                return _UndersizedStat(result)
-            return result
+        def lying_fstat(fd):
+            result = real_fstat(fd)
+            return _UndersizedStat(result) if result.st_size == grown else result
 
-        pdf.write_bytes(pdf.read_bytes() + b"\x00" * 5000)  # now well over the limit
-        monkeypatch.setattr(Path, "stat", _lying_stat)
+        monkeypatch.setattr("dlpduck.intake.os.fstat", lying_fstat)
 
-        with pytest.raises(DocumentTooLarge):
+        with pytest.raises(DocumentTooLarge, match="exceeds the configured"):
             pipeline.claim(pdf, None, config.destination.work_dir / "_processing")
 
 

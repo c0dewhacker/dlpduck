@@ -24,7 +24,7 @@ from dlpduck.pipeline import Pipeline
 from dlpduck.reprocess import Reprocessor, parse_mode
 from dlpduck.retention import apply_retention, plan_retention
 from dlpduck.tracing import configure_logging
-from dlpduck.types import DocumentTooLarge, EncryptedDocument, RuleBudgetExceeded
+from dlpduck.types import DocumentTooLarge, EncryptedDocument, RuleBudgetExceeded, TooManyPages
 from dlpduck.watcher import Watcher
 
 configure_logging()
@@ -141,6 +141,13 @@ def scan(pdf_path: str, config_path: str) -> None:
         sys.exit(1)
     except (DocumentTooLarge, UnreadableImage) as exc:
         click.secho(f"{exc} — would be refused at claim", fg="red")
+        sys.exit(1)
+    except TooManyPages as exc:
+        click.secho(
+            f"{exc}, over the configured {config.limits.max_pages}-page limit — "
+            "would fail as page_count_exceeds_limit",
+            fg="red",
+        )
         sys.exit(1)
 
     click.echo(f"{text.page_count} pages, {text.ocr_page_count} via OCR, degraded={text.degraded}")

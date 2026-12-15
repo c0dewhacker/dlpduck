@@ -66,10 +66,10 @@ documents under new rules, approve releases, and purge retained content.
 ## How it works
 
 1. The watcher waits until a PDF (or a TIFF/JPEG/PNG scan, converted losslessly to PDF) stops changing, then moves it into staging.
-2. Each page uses native text when suitable and OCR when it is sparse; on a page with both, native text is kept and OCR adds only what is inside the images. A measurably blank page is not treated as a failed one.
+2. Each page uses native text when suitable and OCR when it is sparse; on a page with both, native text is kept and OCR adds only what is inside the images. An invisible text layer, such as a scanner's own OCR, never overrides DLPDuck's reading of the image. A page scanned sideways is detected and read the right way round. A measurably blank page is not treated as a failed one.
 3. Rules inspect lines or the complete document and mask every recorded match.
 4. Enrichment plugins can add routing context before the final decision.
-5. Clean documents enter the archive; matches and incomplete extraction enter quarantine.
+5. Clean documents enter the archive; matches, incomplete extraction and pages OCR could barely read enter quarantine.
 6. DLPDuck writes the PDF, searchable content, assessment index, and audit event before notifying emit plugins.
 
 A file that cannot be assessed never passes as clean. Findings contain masked text and a keyed correlation digest, never the raw matched value.
@@ -248,6 +248,7 @@ extraction:
 
 dlp:
   quarantine_on_degraded: true  # fail closed
+  min_page_ocr_confidence: 0.8  # a page OCR read less surely quarantines
   hmac_key_env: DLPDUCK_HMAC_KEY
   rules:
     - include: builtin:default.yaml
@@ -333,7 +334,7 @@ dlp:
     - include: site-rules.yaml        # your own, relative to this config file
     - id: pan.generic                 # redefine anything you disagree with
       name: Payment card number
-      pattern: '\b(?:\d[ -]?){12,18}\d\b'
+      pattern: '(?<!\d)(?:\d(?:[ -]{1,2}|\.)?){12,18}\d(?!\d)'
       validator: luhn
       action: flag                    # baseline ships `quarantine`
 ```
@@ -395,6 +396,36 @@ Field reference:
 | `mask_keep` | Trailing characters left visible. Ignored when the match is short enough that a tail would reveal most of it. |
 | `requires_context` | `{pattern, within_lines}` — a predicate on surrounding lines. |
 | `enabled` | `false` keeps a rule in the file but out of the ruleset. |
+
+### How rules see OCR text
+
+OCR output is noisier than typed text, so rules are matched against
+normalised views of each line rather than the raw text. Every view keeps the
+line's length, so a hit's offsets still point at the stored text.
+
+- **Every rule** sees dash and space variants folded to ASCII: an en dash
+  is `-`, a no-break or thin space is ` `.
+- **Rules with a checksum `validator`** also see a second reading with
+  look-alike letters read as digits inside a run that already holds a digit
+  (`4lll` reads as `4111`). The checksum makes a guessed digit safe to act
+  on; rules without one never see this reading.
+- **A checksum rule whose match fails as a whole** is retried on sub-spans
+  cut at separators, so `4111 1111 1111 1111 123` still yields the card
+  number. Sub-spans must match the rule's own pattern in full.
+- **OCR often drops the space between a label and its value**
+  (`Ref5500005555555559`). `\b` needs a word boundary that a letter followed
+  by a digit does not have, so prefer lookarounds such as `(?<!\d)` and
+  `(?!\d)` around numeric values, as the baseline does.
+- **A value split across lines** can only be seen by a `scope: document`
+  rule. The baseline's `pan.wrapped`, `uk.nhs_wrapped` and
+  `fin.iban_wrapped` require the line break inside the match, so they never
+  re-report what their line rules already found.
+
+On a scanner's "searchable PDF", the invisible text layer is the scanner's own
+OCR. DLPDuck reads the page image itself and treats that reading as primary.
+Where the scanner's layer says something different, it is kept as a second
+reading of the same line, so rules see both and a value either one read is
+caught.
 
 Test a ruleset against a real corpus before deploying it:
 

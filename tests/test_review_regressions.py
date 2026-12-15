@@ -1,4 +1,5 @@
 """Lifecycle regressions from the codebase review, using real stores and PDFs."""
+import json
 import subprocess
 from datetime import timedelta
 from pathlib import Path
@@ -123,7 +124,7 @@ def test_duplicate_cleanup_does_not_unlink_a_replacement(pipeline, monkeypatch):
     source = pipeline.config.source.path / "Second arrival.pdf"
     source.write_bytes(original)
 
-    import dlpduck.pipeline as module
+    import dlpduck.intake as module
 
     read = module._read_bounded_with_stat
 
@@ -154,7 +155,7 @@ def test_recovery_keeps_original_date_and_does_not_repeat_completion(pipeline, m
     manifest["received_at"] = ctx.received_at.isoformat()
     pipeline._checkpoint(ctx, manifest, "claimed")
     pipeline.process(ctx)
-    import dlpduck.pipeline as module
+    import dlpduck.commit as module
     original = module.write_content_row
     monkeypatch.setattr(module, "write_content_row", Mock(side_effect=OSError("crash")))
     with pytest.raises(OSError):
@@ -277,7 +278,9 @@ def test_native_heading_does_not_skip_image_ocr(monkeypatch):
     text_page = page.get_textpage.return_value
     text_page.get_text_bounded.return_value = "Long native heading above an image"
     text_page.count_rects.return_value = 0  # no positioned runs: OCR the whole page
+    text_page.count_chars.return_value = 0
     page.get_size.return_value = (595, 842)
+    page.get_cropbox.return_value = (0, 0, 595, 842)
     page.get_rotation.return_value = 0
     page.get_objects.return_value = [Mock()]
     bitmap = page.render.return_value
@@ -387,3 +390,49 @@ def test_a_purge_is_not_undone_by_recovering_an_interrupted_reassessment(pipelin
     assert latest_index_rows(pipeline.index_root)[0]["assessment_seq"] == 2
     [purged] = [e for e in pipeline.audit.events() if e["event"] == "content.purged"]
     assert purged["pending_transition_text_dropped"] is True
+
+
+def test_a_purge_rewriting_a_transition_cannot_cause_a_duplicate_audit_event(pipeline):
+    """Recovery looks for the transition's audit event from the day the
+    transition was written. It used to take that from the file's mtime,
+    which a purge moves forward — so an event already written on an
+    earlier day was missed, and recovery appended it again."""
+    import os
+    import time
+
+    ingest(pipeline)
+    prior = latest_index_rows(pipeline.index_root)[0]
+    job_id = prior["job_id"]
+    reprocessor = Reprocessor(pipeline)
+
+    # Capture the transition as it is first recorded, then let it finish.
+    captured = {}
+    original = reprocessor._apply_transition
+
+    def spy(path, payload, **kwargs):
+        captured["path"], captured["payload"] = path, json.loads(json.dumps(payload, default=str))
+        return original(path, payload, **kwargs)
+
+    reprocessor._apply_transition = spy
+    reprocessor._write_assessment(prior, [], "archive", "changed", document("New text"))
+
+    def count():
+        return sum(
+            1 for event in pipeline.audit.events_for_job(job_id)
+            if event.get("to_assessment_seq") == 2
+        )
+
+    assert count() == 1
+    assert captured["payload"]["written_on"]
+
+    # The crash: the event is in the trail, but the transition file is still
+    # there — and a later purge rewrote it, so its mtime is days ahead.
+    path = captured["path"]
+    path.write_text(json.dumps(captured["payload"]))
+    future = time.time() + 3 * 86400
+    os.utime(path, (future, future))
+
+    Reprocessor(pipeline)  # recovery runs on construction
+
+    assert count() == 1
+    assert not path.exists()

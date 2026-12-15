@@ -88,6 +88,12 @@ class ExtractionConfig(BaseModel):
 
 class DlpConfig(BaseModel):
     quarantine_on_degraded: bool = True  # fail closed
+    # With quarantine_on_degraded, a page whose OCR (mean confidence,
+    # weighted by line length) falls below this quarantines the document
+    # as low_ocr_confidence. RapidOCR's confidence runs high — clean,
+    # blurred and noisy scans all measured 0.96+ — so this is a backstop
+    # for pages read as near-noise, not a quality bar. 0 disables it.
+    min_page_ocr_confidence: float = Field(default=0.8, ge=0, le=1)
     hmac_key_env: str = "DLPDUCK_HMAC_KEY"
     rules: list[dict] = Field(default_factory=list)
 
