@@ -72,6 +72,11 @@ extraction:
 
 dlp:
   quarantine_on_degraded: true     # fail closed
+  # A page OCR read less surely than this (mean confidence, weighted by
+  # line length) quarantines the document as low_ocr_confidence. OCR
+  # confidence runs high even on poor scans, so this only catches pages
+  # read as near-noise; 0 disables it. Applies with quarantine_on_degraded.
+  min_page_ocr_confidence: 0.8
   hmac_key_env: DLPDUCK_HMAC_KEY   # key never appears in config
   rules:
     - include: builtin:default.yaml

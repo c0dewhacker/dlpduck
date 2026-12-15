@@ -126,6 +126,43 @@ class TestConversion:
         with pytest.raises(DocumentTooLarge, match="pixel limit"):
             image_to_pdf(data, max_pages=1, max_pixels=999_999)
 
+    @staticmethod
+    def _png_header(width: int, height: int) -> bytes:
+        """A PNG that declares a size and holds no pixels: all a decoder
+        needs to be asked to allocate them."""
+        import struct
+        import zlib
+
+        def chunk(kind: bytes, body: bytes) -> bytes:
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(
+                ">I", zlib.crc32(kind + body)
+            )
+
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", b"") + chunk(b"IEND", b"")
+
+    def test_an_image_past_pillows_own_bomb_limit_is_refused_by_ours(self):
+        # 200 MP is over Pillow's hard ceiling (~179 MP). It used to raise
+        # DecompressionBombError — neither OSError nor ValueError — which
+        # escaped every handler and was retried on every poll.
+        data = self._png_header(20_000, 10_000)
+        with pytest.raises(DocumentTooLarge, match="pixel limit"):
+            image_to_pdf(data, max_pages=1, max_pixels=150_000_000)
+
+    def test_pillows_limit_is_restored_afterwards(self):
+        from PIL import Image
+
+        before = Image.MAX_IMAGE_PIXELS
+        with pytest.raises(DocumentTooLarge):
+            image_to_pdf(self._png_header(20_000, 10_000), max_pages=1, max_pixels=1_000)
+        assert Image.MAX_IMAGE_PIXELS == before
+
+    def test_a_configured_limit_above_pillows_is_honoured(self):
+        # Pillow would have refused this at ~179 MP whatever the config said.
+        data = self._png_header(20_000, 10_000)
+        with pytest.raises(UnreadableImage):  # past the size check: no pixels to decode
+            image_to_pdf(data, max_pages=1, max_pixels=250_000_000)
+
     def test_garbage_is_unreadable(self):
         with pytest.raises(UnreadableImage):
             image_to_pdf(b"II*\x00" + b"\x00" * 64, max_pages=1, max_pixels=10**8)

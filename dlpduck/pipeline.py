@@ -586,7 +586,10 @@ class Pipeline:
     def _disposition(self, ctx: JobContext) -> None:
         if ctx.text is None:
             raise ValueError("Cannot assess a document without extraction")
-        ctx.disposition, ctx.reason = decide(ctx.text, ctx.hits, self.config.dlp.quarantine_on_degraded)
+        ctx.disposition, ctx.reason = decide(
+            ctx.text, ctx.hits, self.config.dlp.quarantine_on_degraded,
+            self.config.dlp.min_page_ocr_confidence,
+        )
         logger.debug("job %s disposition: %s (%s)", ctx.job_id, ctx.disposition, ctx.reason)
 
     # ── commit ───────────────────────────────────────────────────────

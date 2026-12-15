@@ -130,6 +130,22 @@ class DocumentText:
         confidences = [line.confidence for line in self.lines if line.confidence is not None]
         return min(confidences) if confidences else None
 
+    @property
+    def lowest_page_ocr_confidence(self) -> float | None:
+        """The weakest page's OCR confidence: per page, the mean over its
+        OCR lines weighted by their length, so a speck read as "." at 0.3
+        does not condemn a page of text read at 0.98. None when no line
+        came from OCR."""
+        totals: dict[int, list[float]] = {}
+        for line in self.lines:
+            if line.confidence is None:
+                continue
+            weight = max(len(line.text.strip()), 1)
+            total = totals.setdefault(line.page_number, [0.0, 0.0])
+            total[0] += line.confidence * weight
+            total[1] += weight
+        return min((score / weight for score, weight in totals.values()), default=None)
+
 
 @dataclass
 class JobContext:
