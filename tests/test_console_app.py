@@ -1129,7 +1129,7 @@ class TestRulesScreen:
         _login(client, "viewer1")
         resp = client.get("/rules")
         # pan.generic's actual regex, not just its name/id.
-        assert r"\d[ -]?" in resp.text
+        assert r"{12,18}\d" in resp.text
 
     def test_no_literal_html_entity_text_leaks_into_the_page(self, env):
         # A bug: a Python string default of "&mdash;" got double-escaped

@@ -341,7 +341,10 @@ class Reprocessor:
             # distinction from the recorded reason without making every old
             # Parquet-only deployment unreadable through a missing column.
             text.failed_page_count = 1 if row["reason"] == "degraded_extraction" else 0
-        new_disposition, _ = decide(text, new_hits, self.pipeline.config.dlp.quarantine_on_degraded)
+        new_disposition, _ = decide(
+            text, new_hits, self.pipeline.config.dlp.quarantine_on_degraded,
+            self.pipeline.config.dlp.min_page_ocr_confidence,
+        )
         new_severity = max((h.severity for h in new_hits), key=lambda s: s.rank).value if new_hits else None
 
         old_disposition = row["disposition"]
@@ -642,8 +645,15 @@ class Reprocessor:
         root = self.destination.work_dir / "transitions"
         root.mkdir(parents=True, exist_ok=True)
         path = root / f"{row['job_id']}.json"
+        # `written_on` is when the transition was first recorded, and so
+        # the earliest day its audit event can be on. It is stored rather
+        # than read back from the file's mtime, because a purge rewrites
+        # the file (dropping the pending text) and that moves the mtime
+        # forward — recovery then skipped the day the event was really
+        # written and appended it a second time.
         payload = {"prior_path": prior["archive_path"], "row": row,
-                   "text": asdict(text) if text is not None else None, "event": event}
+                   "text": asdict(text) if text is not None else None, "event": event,
+                   "written_on": datetime.now(UTC).date().isoformat()}
         write_atomically(path, json.dumps(payload, default=lambda v: v.isoformat()))
         self._apply_transition(path, payload, recovering=False)
 
@@ -674,13 +684,20 @@ class Reprocessor:
             write_row(self.index_root, row, dt=row["received_at"].date(), job_id=row["job_id"],
                       assessment_seq=row["assessment_seq"], exclusive=True)
         event = payload["event"]
+        written_on = (
+            date.fromisoformat(payload["written_on"])
+            if payload.get("written_on")
+            # Written before the date was recorded: the file's own mtime is
+            # the best that is left.
+            else datetime.fromtimestamp(path.stat().st_mtime, UTC).date()
+        )
         already = recovering and any(
             e.get("to_assessment_seq") == row["assessment_seq"] and e.get("event") == event["event"]
             for e in self.audit.events_for_job(
                 row["job_id"],
                 # The transition file is written before the event can be,
                 # so nothing older than it needs reading.
-                since=datetime.fromtimestamp(path.stat().st_mtime, UTC).date(),
+                since=written_on,
             )
         )
         if not already:

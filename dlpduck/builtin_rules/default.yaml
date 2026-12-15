@@ -2,15 +2,41 @@
 # and redefine by id. Anything you redefine wins; everything else keeps
 # tracking upstream on update. See the README for rule anatomy and
 # guidance on writing rules that survive contact with production.
+#
+# Boundaries are lookarounds, not \b. OCR routinely drops the space
+# between a label and its value ("Ref5500005555555559"), and \b needs a
+# word boundary that a letter followed by a digit does not have — so a \b
+# pattern misses a value the OCR read perfectly. "No digit (or code
+# character) immediately either side" is the boundary that survives that.
+#
+# Rules see text with dash and space variants already folded to ASCII
+# (an en dash is a "-", a no-break space is a " "), and checksum rules
+# also see a second reading with look-alike letters read as digits ("4lll"
+# -> "4111"). A checksum rule whose match fails whole is retried on
+# sub-spans cut at separators, so a card number followed by its security
+# code is still found. See dlpduck/ocrtext.py and dlpduck/engine.py.
 rules:
 
   # ── Payment data ─────────────────────────────────────────────────────
   - id: pan.generic
     name: "Payment card number"
-    pattern: '\b(?:\d[ -]?){12,18}\d\b'
+    # Groups separated by up to two spaces/dashes (OCR doubles spaces), or
+    # by a single full stop.
+    pattern: '(?<!\d)(?:\d(?:[ -]{1,2}|\.)?){12,18}\d(?!\d)'
     validator: luhn          # turns a digit-run matcher into a real one
     mask_keep: 4              # last four identifies the card to its holder
     severity: HIGH             # and is permitted; every other rule stays at 0
+    action: quarantine
+
+  - id: pan.wrapped
+    name: "Payment card number (split across lines)"
+    # Only a number that crosses a line break: the pattern requires the
+    # newline, so it never re-reports what pan.generic already found.
+    scope: document
+    pattern: '(?<!\d)(?:\d(?:[ -]{1,2}|\.)?){1,18}\n[ -]{0,2}(?:\d(?:[ -]{1,2}|\.)?){0,17}\d(?!\d)'
+    validator: luhn
+    mask_keep: 4
+    severity: HIGH
     action: quarantine
 
   # ── Government identifiers ───────────────────────────────────────────
@@ -18,26 +44,48 @@ rules:
     name: "US Social Security number"
     # Lookaheads exclude structurally invalid ranges — precision by
     # construction, cheaper than a validator when the rules are simple.
-    pattern: '\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b'
+    # Dashes or spaces, the same separator both times.
+    pattern: '(?<!\d)(?!000|666|9\d\d)\d{3}([- ])(?!00)\d{2}\1(?!0000)\d{4}(?!\d)'
     severity: HIGH
     action: quarantine
 
   - id: uk.nino
     name: "UK National Insurance number"
-    pattern: '\b[ABCEGHJKLMNOPRSTWXYZ][ABCEGHJKLMNPRSTWXYZ] ?\d{2} ?\d{2} ?\d{2} ?[A-D]\b'
+    pattern: '(?<![A-Z0-9])[ABCEGHJKLMNOPRSTWXYZ][ABCEGHJKLMNPRSTWXYZ] ?\d{2} ?\d{2} ?\d{2} ?[A-D](?![A-Z0-9])'
     severity: HIGH
     action: quarantine
 
   - id: uk.nhs
     name: "NHS number"
-    pattern: '\b\d{3}[ -]?\d{3}[ -]?\d{4}\b'
+    pattern: '(?<!\d)\d{3}[ -]?\d{3}[ -]?\d{4}(?!\d)'
+    validator: nhs_mod11
+    severity: HIGH
+    action: quarantine
+
+  - id: uk.nhs_wrapped
+    name: "NHS number (split across lines)"
+    scope: document
+    # Broken at one of its group boundaries, and only across a newline.
+    pattern: '(?<!\d)\d{3}(?:[ -]?\n[ -]?\d{3}[ -]?|[ -]?\d{3}[ -]?\n[ -]?)\d{4}(?!\d)'
     validator: nhs_mod11
     severity: HIGH
     action: quarantine
 
   - id: fin.iban
     name: "IBAN"
-    pattern: '\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}\b'
+    # Any length 15-34, spaced in fours or not. This used to demand
+    # complete groups of four, which only fits IBANs whose length is a
+    # multiple of four — GB, DE, IE, NL, FR and CH all fell through it. The
+    # checksum (and its length bounds) does the real validation.
+    pattern: '(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}(?![A-Z0-9])'
+    validator: iban_mod97
+    severity: HIGH
+    action: quarantine
+
+  - id: fin.iban_wrapped
+    name: "IBAN (split across lines)"
+    scope: document
+    pattern: '(?<![A-Z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]){0,30} ?\n ?[A-Z0-9](?: ?[A-Z0-9]){0,29}(?![A-Z0-9])'
     validator: iban_mod97
     severity: HIGH
     action: quarantine
@@ -46,7 +94,7 @@ rules:
     name: "UK sort code with account number"
     # 6 digits in 2-2-2 is also a date, a part number, a phone fragment.
     # The label nearby is what makes it a bank detail.
-    pattern: '\b\d{2}-\d{2}-\d{2}\b'
+    pattern: '(?<!\d)\d{2}-\d{2}-\d{2}(?!\d)'
     requires_context:
       pattern: '(?i)\b(?:account|acct|a/c)\s*(?:no|number|#)?\b'
       within_lines: 2
@@ -56,19 +104,23 @@ rules:
   # ── Credentials & keys ───────────────────────────────────────────────
   - id: key.private_block
     name: "Private key block"
-    pattern: '-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----'
+    # OCR rarely gets five dashes right; two or more is enough, and the
+    # closing run is not required at all.
+    pattern: '-{2,} ?BEGIN (?:(?:RSA|EC|DSA|OPENSSH|PGP|ENCRYPTED) )?PRIVATE KEY'
     severity: CRITICAL
     action: quarantine
 
   - id: key.aws_access_id
     name: "AWS access key ID"
-    pattern: '\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'
+    pattern: '(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])'
     severity: CRITICAL
     action: quarantine
 
   - id: cred.password_assignment
     name: "Password in plain text"
-    pattern: '(?i)\b(?:password|passwd|pwd|passphrase)\s*[:=]\s*\S{6,}'
+    # "password: x", "password = x", or "password - x" (spaced, so that
+    # "password-protected" is not read as an assignment).
+    pattern: '(?i)\b(?:password|passwd|pwd|passphrase)(?:\s*[:=]|\s+-)\s*\S{6,}'
     severity: HIGH
     action: quarantine
 
@@ -76,10 +128,12 @@ rules:
   # Three rules, one pattern, three meanings. This is the overlapping-rule
   # model doing the work it was designed for: position decides severity,
   # and only the banner positions quarantine. Note the deliberate absence
-  # of (?i) — "SECRET" is a marking, "secret" is a word.
+  # of (?i) — "SECRET" is a marking, "secret" is a word. Letters may be
+  # spaced out ("S E C R E T"), as banners often are; "SECRETARY" and
+  # "CONFIDENTIALITY" are not markings and do not match.
   - id: mark.banner_header
     name: "Classification banner (page header)"
-    pattern: '\b(?:OFFICIAL[ -]SENSITIVE|TOP SECRET|SECRET|CONFIDENTIAL)\b'
+    pattern: '(?<![A-Z])(?:O ?F ?F ?I ?C ?I ?A ?L[ -]{1,3}S ?E ?N ?S ?I ?T ?I ?V ?E|T ?O ?P {0,3}S ?E ?C ?R ?E ?T|S ?E ?C ?R ?E ?T|C ?O ?N ?F ?I ?D ?E ?N ?T ?I ?A ?L)(?![A-Z])'
     line_scope: page          # every page — not just page 1
     min_line: 0
     max_line: 3
@@ -88,7 +142,7 @@ rules:
 
   - id: mark.banner_footer
     name: "Classification banner (page footer)"
-    pattern: '\b(?:OFFICIAL[ -]SENSITIVE|TOP SECRET|SECRET|CONFIDENTIAL)\b'
+    pattern: '(?<![A-Z])(?:O ?F ?F ?I ?C ?I ?A ?L[ -]{1,3}S ?E ?N ?S ?I ?T ?I ?V ?E|T ?O ?P {0,3}S ?E ?C ?R ?E ?T|S ?E ?C ?R ?E ?T|C ?O ?N ?F ?I ?D ?E ?N ?T ?I ?A ?L)(?![A-Z])'
     line_scope: page
     from_end: true             # counted back from the last line
     min_line: 0
@@ -98,7 +152,7 @@ rules:
 
   - id: mark.body_mention
     name: "Classification term in body"
-    pattern: '\b(?:OFFICIAL[ -]SENSITIVE|TOP SECRET|SECRET|CONFIDENTIAL)\b'
+    pattern: '(?<![A-Z])(?:O ?F ?F ?I ?C ?I ?A ?L[ -]{1,3}S ?E ?N ?S ?I ?T ?I ?V ?E|T ?O ?P {0,3}S ?E ?C ?R ?E ?T|S ?E ?C ?R ?E ?T|C ?O ?N ?F ?I ?D ?E ?N ?T ?I ?A ?L)(?![A-Z])'
     severity: MEDIUM
     action: flag                # records the hit, does NOT quarantine
 

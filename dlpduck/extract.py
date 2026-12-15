@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+import numpy as np
 import pypdfium2 as pdfium
 from pypdfium2 import raw as pdfium_c
 from rapidocr_onnxruntime import RapidOCR
@@ -26,6 +27,10 @@ class _Box:
     x1: float = 0.0
     top: float = 0.0
     bottom: float = 0.0
+    # A native run drawn in render mode 3 — present in the file but never
+    # painted. On a scan this is the scanner's own OCR layer: someone
+    # else's guess at the image, not text the author wrote.
+    invisible: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,6 +38,10 @@ class _Row:
     text: str
     source: str  # "native" | "ocr"
     confidence: float | None
+    cy: float = 0.0
+    # For a second reading of a line (see _with_alternates): the index of
+    # the row it re-reads, whose page position it shares.
+    anchor: int | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +136,17 @@ class LineExtractor:
                     finally:
                         page.close()
                     rows = result.rows
+                    # A second reading shares the position of the row it
+                    # re-reads, so header/footer windows count only the
+                    # page's real lines.
+                    positions = []
+                    primary = 0
+                    for row in rows:
+                        if row.anchor is None:
+                            positions.append(primary)
+                            primary += 1
+                        else:
+                            positions.append(row.anchor)
                     if result.kind == "blank":
                         out.blank_page_count += 1
                     elif not rows:
@@ -139,13 +159,13 @@ class LineExtractor:
                         f", confidence={result.confidence:.2f}"
                         if result.confidence is not None else "",
                     )
-                    for on_page, row in enumerate(rows):
+                    for on_page, row in zip(positions, rows, strict=True):
                         out.add_line(
                             TextLine(
                                 line_number=n,
                                 page_number=idx + 1,
                                 line_on_page=on_page,
-                                lines_on_page=len(rows),
+                                lines_on_page=primary,
                                 text=row.text,
                                 source=row.source,
                                 confidence=row.confidence,
@@ -211,9 +231,34 @@ class LineExtractor:
         bitmap = page.render(scale=scale)
         if self._ocr is None:
             self._ocr = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
+        ocr = self._ocr
         try:
             pixels = bitmap.to_numpy()
-            result, _ = self._ocr(pixels)
+            result, _ = ocr(pixels)
+            # A page scanned sideways reads as confident fragments — RapidOCR
+            # scored one 0.965, as high as a clean page — so confidence
+            # cannot catch it. Its shape can: text lines detected on a
+            # quarter-turned page come back taller than they are wide.
+            # Read it both ways round with the angle classifier OFF — with it
+            # on, the upside-down turn reads as well as the upright one,
+            # line by line, but in reverse line order, which moves headers
+            # to the foot of the page. Off, the wrong way up reads as noise.
+            # Then read the winner normally. Only where no visible native
+            # text is placed by page position, which a rotated bitmap's
+            # coordinates would not match.
+            if result and _looks_sideways(result) and not any(
+                not b.invisible for b in native_boxes
+            ):
+                turns = max(
+                    (1, 3),
+                    key=lambda k: _amount_read(
+                        ocr(np.ascontiguousarray(np.rot90(pixels, k)), use_cls=False)[0]
+                        or []
+                    ),
+                )
+                turned, _ = ocr(np.ascontiguousarray(np.rot90(pixels, turns)))
+                if turned and _amount_read(turned) > _amount_read(result):
+                    result = turned
             ink = self._ink_ratio(pixels) if not result else None
         finally:
             bitmap.close()
@@ -239,10 +284,25 @@ class LineExtractor:
         # the images. This used to discard the native layer entirely and
         # rely on OCR for the whole page, so a logo on a letterhead was
         # enough to downgrade every line to an OCR guess.
+        #
+        # INVISIBLE native text is the exception. On a "searchable PDF"
+        # from a scanner it is the scanner's own OCR of the image, and it
+        # is not exact: it used to win over our reading, so a card number
+        # the scanner misread ("4111 1lll ...") replaced the one we read
+        # correctly and the document archived clean. Our OCR is primary
+        # for what the invisible layer covers; where the two disagree, the
+        # layer's reading is kept as a second line so rules see both.
         if native_boxes:
-            extra = [b for b in ocr_boxes if not any(_overlaps(b, n) for n in native_boxes)]
-            rows = self._cluster(native_boxes + extra)
-            return _PageResult(rows, "mixed" if extra else "native", conf if extra else None)
+            visible = [b for b in native_boxes if not b.invisible]
+            hidden = [b for b in native_boxes if b.invisible]
+            extra = [b for b in ocr_boxes if not _is_reread(b, visible)]
+            rows = self._cluster(visible + extra)
+            if hidden:
+                rows = self._with_alternates(rows, self._cluster(hidden))
+            ocr_used = bool(extra)
+            return _PageResult(
+                rows, "mixed" if ocr_used else "native", conf if ocr_used else None
+            )
 
         if not ocr_boxes:
             if ink is not None and self.BLANK_MAX_INK > 0 and ink <= self.BLANK_MAX_INK:
@@ -254,9 +314,14 @@ class LineExtractor:
 
     @staticmethod
     def _native_boxes(page, text_page) -> list[_Box]:
-        """Native text runs with their positions, in top-down page points
-        (the same orientation as a rendered bitmap)."""
-        height = page.get_size()[1]
+        """Native text runs with their positions, in top-down points from
+        the crop box's top-left corner — the same frame as a rendered
+        bitmap, which shows the crop box, not the media box. Measuring
+        from the media box put every run of a cropped page off by the
+        crop margin, so no OCR re-read ever overlapped its native run
+        and every line came back twice."""
+        crop_left, _, _, crop_top = page.get_cropbox()
+        hidden_chars = _invisible_char_centres(text_page)
         boxes = []
         for index in range(text_page.count_rects()):
             left, bottom, right, top = text_page.get_rect(index)
@@ -265,11 +330,42 @@ class LineExtractor:
                 continue
             boxes.append(
                 _Box(
-                    x0=left, x1=right, top=height - top, bottom=height - bottom,
-                    cy=height - (top + bottom) / 2, height=top - bottom, text=text, score=None,
+                    x0=left - crop_left, x1=right - crop_left,
+                    top=crop_top - top, bottom=crop_top - bottom,
+                    cy=crop_top - (top + bottom) / 2, height=top - bottom, text=text,
+                    score=None,
+                    invisible=_mostly_invisible(hidden_chars, left, bottom, right, top),
                 )
             )
         return boxes
+
+    @staticmethod
+    def _with_alternates(primary: list[_Row], layer: list[_Row]) -> list[_Row]:
+        """`primary`, with each row of the invisible `layer` that reads
+        differently inserted after the primary row nearest it.
+
+        A layer row that says the same as some primary row (ignoring case,
+        spacing and punctuation) adds nothing and is dropped; one that
+        differs may be the only correct reading of a value, so it is kept.
+        With no primary rows at all, the layer is all there is.
+        """
+        if not primary:
+            return layer
+        seen = [_key(row.text) for row in primary]
+        extra: dict[int, list[_Row]] = {}
+        for row in layer:
+            key = _key(row.text)
+            if not key or any(key in other for other in seen):
+                continue
+            anchor = min(range(len(primary)), key=lambda i: abs(primary[i].cy - row.cy))
+            extra.setdefault(anchor, []).append(
+                _Row(row.text, row.source, row.confidence, row.cy, anchor=anchor)
+            )
+        out: list[_Row] = []
+        for index, row in enumerate(primary):
+            out.append(row)
+            out.extend(extra.get(index, []))
+        return out
 
     def _ink_ratio(self, pixels) -> float:
         gray = pixels.mean(axis=2) if pixels.ndim == 3 else pixels
@@ -283,10 +379,11 @@ class LineExtractor:
         for row in self._group(boxes):
             scores = [b.score for b in row if b.score is not None]
             text = " ".join(b.text for b in sorted(row, key=lambda b: b.x0)).strip()
+            cy = sum(b.cy for b in row) / len(row)
             if scores:
-                rows.append(_Row(text, "ocr", sum(scores) / len(scores)))
+                rows.append(_Row(text, "ocr", sum(scores) / len(scores), cy))
             else:
-                rows.append(_Row(text, "native", None))
+                rows.append(_Row(text, "native", None, cy))
         return rows
 
     @staticmethod
@@ -329,17 +426,89 @@ class LineExtractor:
         return rows
 
 
-def _overlaps(a: _Box, b: _Box) -> bool:
-    """Do two boxes cover substantially the same area? Used to drop OCR
-    output that merely re-reads native text. Measured against the smaller
-    of the two: an OCR box is padded well beyond the glyph extents PDFium
-    reports for the same run, so "half of the OCR box" missed real
-    re-reads and duplicated the line."""
-    width = min(a.x1, b.x1) - max(a.x0, b.x0)
-    height = min(a.bottom, b.bottom) - max(a.top, b.top)
-    if width <= 0 or height <= 0:
+def _looks_sideways(result) -> bool:
+    """Are most of the detected text lines (of three characters or more)
+    much taller than they are wide — text running up or down the page?"""
+    shapes = [
+        (max(p[1] for p in bbox) - min(p[1] for p in bbox))
+        > 1.5 * (max(p[0] for p in bbox) - min(p[0] for p in bbox))
+        for bbox, text, _ in result
+        if len(text.strip()) >= 3
+    ]
+    return len(shapes) >= 2 and sum(shapes) * 2 > len(shapes)
+
+
+def _amount_read(result) -> float:
+    """Characters read, weighted by confidence: more text, read surely."""
+    return sum(len(text.strip()) * (score or 0.0) for _, text, score in result)
+
+
+def _key(text: str) -> str:
+    """Text reduced to what two readings of it should agree on."""
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
+def _is_reread(ocr: _Box, native: list[_Box]) -> bool:
+    """Is this OCR box just a re-read of native text already on the page?
+
+    Judged by what the OCR box itself holds, never by how much of a small
+    native run it happens to cover. OCR often returns a whole line as one
+    box: a native "Card:" label beside a card number that lives in an
+    image comes back as one box "Card: 4111 ...", which covers the label
+    completely — and the old test, overlap measured against the smaller
+    box, dropped the box and the card number with it.
+
+    A re-read either says nothing the native runs under it do not (its
+    text is contained in theirs), or the native runs span almost all of
+    its width (a re-read with an OCR error in it). Anything else carries
+    text from outside the native layer and is kept; at worst a label is
+    read twice, which no rule minds.
+    """
+    under = [
+        n for n in native
+        if min(ocr.bottom, n.bottom) - max(ocr.top, n.top)
+        > 0.5 * min(ocr.bottom - ocr.top, n.bottom - n.top)
+        and min(ocr.x1, n.x1) > max(ocr.x0, n.x0)
+    ]
+    if not under:
         return False
-    smaller = max(
-        min((a.x1 - a.x0) * (a.bottom - a.top), (b.x1 - b.x0) * (b.bottom - b.top)), 1e-6
-    )
-    return width * height / smaller > 0.5
+    ocr_key = _key(ocr.text)
+    if ocr_key and ocr_key in _key("".join(n.text for n in sorted(under, key=lambda n: n.x0))):
+        return True
+    width = max(ocr.x1 - ocr.x0, 1e-6)
+    covered = 0.0
+    edge = ocr.x0
+    for n in sorted(under, key=lambda n: n.x0):
+        lo, hi = max(n.x0, edge), min(n.x1, ocr.x1)
+        if hi > lo:
+            covered += hi - lo
+            edge = hi
+    return covered / width >= 0.9
+
+
+def _invisible_char_centres(text_page) -> list[tuple[float, float, bool]]:
+    """Every character's centre on the page, and whether it is drawn
+    invisibly (text render mode 3). Empty when the page has no invisible
+    text at all, which is almost every page."""
+    out = []
+    any_hidden = False
+    for index in range(text_page.count_chars()):
+        obj = pdfium_c.FPDFText_GetTextObject(text_page.raw, index)
+        if not obj:
+            continue
+        hidden = (
+            pdfium_c.FPDFTextObj_GetTextRenderMode(obj)
+            == pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE
+        )
+        any_hidden |= hidden
+        left, bottom, right, top = text_page.get_charbox(index)
+        out.append(((left + right) / 2, (bottom + top) / 2, hidden))
+    return out if any_hidden else []
+
+
+def _mostly_invisible(
+    chars: list[tuple[float, float, bool]], left: float, bottom: float, right: float, top: float
+) -> bool:
+    """Are most of the characters inside this rect invisible?"""
+    inside = [hidden for x, y, hidden in chars if left <= x <= right and bottom <= y <= top]
+    return bool(inside) and sum(inside) * 2 > len(inside)

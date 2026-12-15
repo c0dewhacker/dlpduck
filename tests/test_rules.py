@@ -85,7 +85,7 @@ class TestLoadRuleset:
         ids = {r.id for r in rules}
         assert "pan.generic" in ids
         assert "mark.itar" not in ids  # shipped enabled: false
-        assert len(rules) == 14
+        assert len(rules) == 17  # 14, plus the three *_wrapped document-scope rules
 
 
 class TestBuiltinRulesetsAreReachableFromAnInstall:
