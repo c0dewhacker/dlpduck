@@ -124,7 +124,7 @@ def test_duplicate_cleanup_does_not_unlink_a_replacement(pipeline, monkeypatch):
     source = pipeline.config.source.path / "Second arrival.pdf"
     source.write_bytes(original)
 
-    import dlpduck.pipeline as module
+    import dlpduck.intake as module
 
     read = module._read_bounded_with_stat
 
@@ -155,7 +155,7 @@ def test_recovery_keeps_original_date_and_does_not_repeat_completion(pipeline, m
     manifest["received_at"] = ctx.received_at.isoformat()
     pipeline._checkpoint(ctx, manifest, "claimed")
     pipeline.process(ctx)
-    import dlpduck.pipeline as module
+    import dlpduck.commit as module
     original = module.write_content_row
     monkeypatch.setattr(module, "write_content_row", Mock(side_effect=OSError("crash")))
     with pytest.raises(OSError):
