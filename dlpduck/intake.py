@@ -63,7 +63,14 @@ def _read_bounded_with_stat(
     """Read at most `limit` bytes without following a symlink. Returns
     (None, stat) if the file is bigger than `limit`: companion metadata
     arrives from the same drop folder as the PDF and so gets the same
-    "bounded by what is actually read" treatment."""
+    "bounded by what is actually read" treatment.
+
+    A file whose size already says it is over the limit is refused from
+    the stat alone, without reading any of it. Reading `limit + 1` bytes
+    first and judging afterwards meant a 500 GB file dropped in a
+    semi-trusted folder still cost the daemon `limit` bytes of memory
+    before it was turned away. The bounded read stays for the file that
+    passes the stat and then grows."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
@@ -76,6 +83,9 @@ def _read_bounded_with_stat(
     except BaseException:
         os.close(fd)
         raise
+    if stat.st_size > limit:
+        os.close(fd)
+        return None, stat
     with os.fdopen(fd, "rb") as file:
         data = file.read(limit + 1)
     return (None if len(data) > limit else data), stat
