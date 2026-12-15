@@ -26,7 +26,7 @@ COPY README.md LICENSE ./
 RUN uv sync --locked --no-dev --group docker --no-editable && \
     uv pip uninstall --python /app/.venv/bin/python opencv-python && \
     uv pip install --python /app/.venv/bin/python --reinstall --no-deps \
-      opencv-python-headless==5.0.0.93
+      opencv-python-headless==5.1.0.95
 
 # ─── Stage 2: runtime ──────────────────────────────────────────────────────
 FROM python:3.12-slim AS runtime
