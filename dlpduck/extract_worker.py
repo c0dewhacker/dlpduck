@@ -110,12 +110,13 @@ def extract_isolated(
     max_pages: int | None = None,
     memory_mb: int | None = None,
     blank_max_ink: float | None = None,
+    verify_native: bool = False,
 ) -> DocumentText:
     try:
         raw = run_isolated(
             "extract", pdf_bytes,
             {"dpi": dpi, "min_chars": min_chars, "max_pages": max_pages,
-             "blank_max_ink": blank_max_ink},
+             "blank_max_ink": blank_max_ink, "verify_native": verify_native},
             timeout=timeout, memory_mb=memory_mb,
         )
     except TimeoutError:
@@ -189,6 +190,7 @@ def main() -> None:
             dpi=int(args["dpi"]),
             max_pages=args.get("max_pages"),
             blank_max_ink=args.get("blank_max_ink"),
+            verify_native=bool(args.get("verify_native", False)),
         )
         extractor.NATIVE_MIN_CHARS = int(args["min_chars"])
         try:

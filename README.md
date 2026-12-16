@@ -241,6 +241,7 @@ limits:
 extraction:
   dpi: 150                      # OCR raster resolution
   native_min_chars: 20          # per page: below this, the page goes to OCR
+  verify_native: false          # also OCR pages that have a text layer (see below)
   blank_page_max_ink: 0.0001    # an empty page this clean is blank, not degraded
   isolate_worker: true          # contain parser/OCR hangs in a child process
   timeout_seconds: 120          # whole-document extraction budget
@@ -396,6 +397,43 @@ Field reference:
 | `mask_keep` | Trailing characters left visible. Ignored when the match is short enough that a tail would reveal most of it. |
 | `requires_context` | `{pattern, within_lines}` — a predicate on surrounding lines. |
 | `enabled` | `false` keeps a rule in the file but out of the ruleset. |
+
+### Checking the text layer against the page
+
+A PDF's text layer is not always what a reader sees. A font with no Unicode
+mapping extracts as its raw character codes, which look like ordinary text,
+and text hidden under a picture of other text is "visible" to an extractor
+and not to a person. By default DLPDuck trusts a page's text layer, and runs
+OCR only where the layer is sparse or the page also carries images.
+
+```yaml
+extraction:
+  verify_native: true
+  timeout_seconds: 600     # OCR on every page takes a few seconds each
+```
+
+With `verify_native: true`, every page that has a text layer is also rendered
+and OCR'd. The text layer stays primary. Any line OCR reads that the layer
+does not account for is added as a second reading of that page, so every rule
+sees both and a value either one carries is caught. A line counts as accounted
+for if its text appears in the layer, allowing about one misread character in
+ten, so a different line break or an OCR slip is not a disagreement. Added
+lines take the position of the nearest layer line and never move a header or
+footer window.
+
+What it costs, and what it changes:
+
+- **Time.** One OCR pass per page, a few seconds each, where a plain text page
+  took milliseconds. Raise `extraction.timeout_seconds` (and mind
+  `limits.max_pages`) to match.
+- **Fail-closed on huge pages.** A page too large to render safely used to pass
+  on its text layer alone. With this on it cannot be checked, so the document
+  is quarantined as degraded.
+- **Confidence.** Lines OCR adds carry a confidence and count towards
+  `dlp.min_page_ocr_confidence`; a page whose disagreeing lines were barely
+  read quarantines as `low_ocr_confidence`.
+- **Page counts.** `ocr_page_count` counts pages where OCR contributed text, so
+  a page that was checked and agreed is not counted.
 
 ### How rules see OCR text
 
