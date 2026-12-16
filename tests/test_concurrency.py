@@ -874,3 +874,51 @@ class TestALockWhoseFileWasReplacedIsRetaken:
         waiter.join(5)
 
         assert len(got) == 2 and got[0] == got[1], f"held a stale lock, or failed: {got}"
+
+
+class TestARemovedLockDirectoryIsRecreated:
+    """Path.mkdir(exist_ok=True) is two steps — mkdir reports the directory
+    exists, then is_dir() confirms it — and a concurrent rmtree of the same
+    per-job lock directory can land between them, which raised
+    FileExistsError out of the lock and failed the job."""
+
+    def _directory_vanishes_mid_mkdir(self, monkeypatch, times: int = 1):
+        import os
+
+        real_mkdir = os.mkdir
+        calls = {"n": 0}
+
+        def mkdir(path, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] <= times:
+                raise FileExistsError(17, "File exists", str(path))  # ...and it is gone by is_dir()
+            return real_mkdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "mkdir", mkdir)
+        return calls
+
+    def test_operation_lock_survives_it(self, tmp_path, monkeypatch):
+        from dlpduck import operations
+
+        calls = self._directory_vanishes_mid_mkdir(monkeypatch)
+        with operations.operation_lock(tmp_path / "job"):
+            pass
+        assert calls["n"] >= 2  # it tried again
+
+    def test_the_file_lock_survives_it(self, tmp_path, monkeypatch):
+        from dlpduck import operations
+
+        root = tmp_path / "job"
+        calls = self._directory_vanishes_mid_mkdir(monkeypatch, times=3)
+        with operations._locked_file(root, "k", blocking=True) as lock:
+            assert lock.fileno() >= 0
+        assert calls["n"] >= 4
+
+    def test_an_error_that_is_not_a_vanished_directory_still_surfaces(self, tmp_path):
+        from dlpduck import operations
+
+        blocker = tmp_path / "file"
+        blocker.write_text("not a directory")
+        with pytest.raises(OSError):
+            with operations.operation_lock(blocker / "job"):
+                pass
