@@ -39,7 +39,7 @@ class LockContended(Exception):
 
 @contextmanager
 def operation_lock(root: Path, *, blocking: bool = True):
-    root.mkdir(parents=True, exist_ok=True)
+    _ensure_dir(root)
     key = str(root.resolve())
     with _REGISTRY_LOCK:
         entry = _LOCAL_LOCKS.setdefault(key, [threading.RLock(), 0])
@@ -67,6 +67,26 @@ def operation_lock(root: Path, *, blocking: bool = True):
         _release_entry(key)
 
 
+def _ensure_dir(root: Path) -> None:
+    """`mkdir -p root`, even while another job is deleting it.
+
+    Per-job lock directories are removed once a job is finished (see
+    Pipeline._discard_job_lock_dir), possibly while another caller is
+    re-creating the same one. `Path.mkdir(exist_ok=True)` is two steps: the
+    mkdir reports the directory exists, then `is_dir()` confirms it. If the
+    removal lands between them the confirmation fails and the original
+    FileExistsError escapes, failing a job over a directory that is simply
+    gone. Gone means try again.
+    """
+    for _ in range(100):
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            return
+        except FileExistsError:
+            continue
+    root.mkdir(parents=True, exist_ok=True)
+
+
 @contextmanager
 def _locked_file(root: Path, key: str, *, blocking: bool):
     """flock `root/.operations.lock`, making sure the file locked is still
@@ -84,7 +104,7 @@ def _locked_file(root: Path, key: str, *, blocking: bool):
 
     path = root / ".operations.lock"
     while True:
-        root.mkdir(parents=True, exist_ok=True)
+        _ensure_dir(root)
         try:
             lock = open(path, "a+b")  # closed below on every path
         except FileNotFoundError:
