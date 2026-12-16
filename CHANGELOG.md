@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.12](https://github.com/c0dewhacker/dlpduck/compare/v0.1.11...v0.1.12) (2026-12-16)
+
+
+### Features
+
+* extraction.verify_native — check a page's text layer against OCR ([#46](https://github.com/c0dewhacker/dlpduck/issues/46)) ([4382eb5](https://github.com/c0dewhacker/dlpduck/commit/4382eb54000e063b787d2c9a561b25d52c86bcd5))
+
+
+### Bug Fixes
+
+* don't fail a job when its lock directory is deleted mid-mkdir ([#48](https://github.com/c0dewhacker/dlpduck/issues/48)) ([4973cae](https://github.com/c0dewhacker/dlpduck/commit/4973cae469c67b9c3ee7d62294d6fbbc9c1a1346))
+* judge an OCR re-read of native text by what it says, not where it sits ([#47](https://github.com/c0dewhacker/dlpduck/issues/47)) ([a80efa4](https://github.com/c0dewhacker/dlpduck/commit/a80efa4406dcb2da5da0bc3f1a2db3cc8a4b4230))
+* keep secrets out of the extraction worker, and two small hardenings ([#49](https://github.com/c0dewhacker/dlpduck/issues/49)) ([55d10dd](https://github.com/c0dewhacker/dlpduck/commit/55d10ddd0c3934d39d9b60bd765e5c056780267f))
+
 ## [0.1.11](https://github.com/c0dewhacker/dlpduck/compare/v0.1.10...v0.1.11) (2026-12-16)
 
 
