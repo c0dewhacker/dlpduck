@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.11](https://github.com/c0dewhacker/dlpduck/compare/v0.1.10...v0.1.11) (2026-12-16)
+
+
+### Bug Fixes
+
+* catch sensitive values the baseline rules missed on OCR text ([#40](https://github.com/c0dewhacker/dlpduck/issues/40)) ([b75a387](https://github.com/c0dewhacker/dlpduck/commit/b75a3877272bb4ee54bb61174cda8084f3581775))
+* refuse an oversized drop-folder file from its stat, before reading it ([#42](https://github.com/c0dewhacker/dlpduck/issues/42)) ([811a73f](https://github.com/c0dewhacker/dlpduck/commit/811a73fa863d8bf61a17eec0263549afacf12eb2))
+
+
+### Dependencies
+
+* bump opencv-python-headless from 5.0.0.93 to 5.1.0.95 in the python-dependencies group ([#36](https://github.com/c0dewhacker/dlpduck/issues/36)) ([4eb5a48](https://github.com/c0dewhacker/dlpduck/commit/4eb5a48d768ccaa6affc1a9d39a65a457f8bd724))
+
 ## [0.1.10](https://github.com/c0dewhacker/dlpduck/compare/v0.1.9...v0.1.10) (2026-10-03)
 
 
