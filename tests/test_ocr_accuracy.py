@@ -16,11 +16,11 @@ from reportlab.pdfgen import canvas
 
 from dlpduck.disposition import decide
 from dlpduck.engine import DLPEngine
-from dlpduck.extract import LineExtractor
+from dlpduck.extract import LineExtractor, _Box, _is_reread
 from dlpduck.ocrtext import clean, fix_digits
 from dlpduck.rules import load_ruleset
 from dlpduck.types import DocumentText, TextLine
-from tests.pdf_factory import PAGE_SIZE, make_pdf
+from tests.pdf_factory import PAGE_SIZE, make_pdf, text_over_picture_pdf
 
 
 @pytest.fixture(scope="module")
@@ -309,3 +309,51 @@ class TestMixedPages:
         text = extractor.extract(out.getvalue())
         lines = [line.text for line in text.lines if "ordinary native text" in line.text]
         assert len(lines) == 1
+
+
+def _box(text: str, x0: float = 72, x1: float = 400) -> _Box:
+    return _Box(x0=x0, x1=x1, top=100, bottom=122, cy=111, height=22, text=text, score=None)
+
+
+class TestARereadIsJudgedByWhatItSays:
+    """OCR text over native text used to count as a re-read of it by
+    position alone, so a different line there was dropped."""
+
+    def test_the_same_text_is_a_reread(self):
+        assert _is_reread(_box("Customer account statement"), [_box("Customer account statement")])
+
+    def test_a_misread_character_is_still_a_reread(self):
+        assert _is_reread(_box("Customer acc0unt statement"), [_box("Customer account statement")])
+
+    def test_different_text_in_the_same_place_is_not(self):
+        assert not _is_reread(
+            _box("Card 4111 1111 1111 1111"), [_box("Quarterly meeting notes agenda")]
+        )
+
+    def test_a_label_plus_a_value_over_just_the_label_is_not(self):
+        assert not _is_reread(_box("Card: 4111 1111 1111 1111"), [_box("Card:", x1=140)])
+
+    def test_nothing_underneath_is_not_a_reread(self):
+        assert not _is_reread(_box("anything at all"), [])
+
+    def test_a_box_with_nothing_readable_in_it_is_dropped(self):
+        assert _is_reread(_box("..."), [_box("Customer account statement")])
+
+    def test_a_short_value_over_other_text_is_kept(self):
+        assert not _is_reread(_box("492"), [_box("Customer account statement")])
+
+
+class TestTextLaidOverAPicture:
+    def test_the_value_in_the_picture_is_not_hidden_by_it(self, engine):
+        """Same-width white text over a picture of a card number. The OCR
+        reading of the picture was dropped as a "re-read" of the text, and
+        the document archived clean — with verify_native off, the default."""
+        text = LineExtractor(dpi=150).extract(text_over_picture_pdf())
+
+        assert "pan.generic" in {hit.rule_id for hit in engine.scan(text)}
+
+    def test_both_readings_are_kept(self):
+        text = LineExtractor(dpi=150).extract(text_over_picture_pdf())
+
+        assert any("Quarterly meeting notes" in line.text for line in text.lines)
+        assert any("4111" in line.text for line in text.lines)

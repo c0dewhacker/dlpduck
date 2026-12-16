@@ -5,20 +5,16 @@ The mock-page tests pin the comparison down without a model; the PDF tests
 run the real extractor over a page whose text layer lies.
 """
 
-from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
-import pypdfium2 as pdfium
 import pytest
-from reportlab.lib.utils import ImageReader
-from reportlab.pdfgen import canvas
 
 from dlpduck.config import ExtractionConfig
 from dlpduck.engine import DLPEngine
 from dlpduck.extract import LineExtractor, _accounted_for, _key
 from dlpduck.rules import load_ruleset
-from tests.pdf_factory import PAGE_SIZE, make_pdf
+from tests.pdf_factory import text_over_picture_pdf
 
 NATIVE = "Customer account statement\nPlease retain this letter for your records"
 
@@ -127,30 +123,7 @@ def engine():
     return DLPEngine(load_ruleset([{"include": "builtin:default.yaml"}], Path(".")), b"k")
 
 
-def _text_laid_over_a_picture() -> bytes:
-    """A picture of a card number, with ordinary white text laid over it in
-    the same places: what a text extractor reads is not what a person sees."""
-    shown = ["Customer account statement", "Card 4111 1111 1111 1111", "Thank you for banking with us"]
-    cover = ["Quarterly meeting notes agenda", "Meeting notes for the quarter ahead", "Please retain this letter for you"]
-    with pdfium.PdfDocument(make_pdf([shown], 22, page_size=PAGE_SIZE)) as document:
-        page = document[0]
-        bitmap = page.render(scale=200 / 72, grayscale=True)
-        image = bitmap.to_pil().copy()
-        bitmap.close()
-        text_page = page.get_textpage()
-        rects = [text_page.get_rect(i) for i in range(text_page.count_rects())]
-        text_page.close()
-        page.close()
-    out = BytesIO()
-    pdf = canvas.Canvas(out, pagesize=PAGE_SIZE)
-    pdf.drawImage(ImageReader(image.convert("RGB")), 0, 0, width=PAGE_SIZE[0], height=PAGE_SIZE[1])
-    pdf.setFillColorRGB(1, 1, 1)
-    pdf.setFont("Helvetica", 22)
-    for (left, bottom, _, _), text in zip(rects, cover, strict=False):
-        pdf.drawString(left, bottom, text)
-    pdf.showPage()
-    pdf.save()
-    return out.getvalue()
+_text_laid_over_a_picture = text_over_picture_pdf
 
 
 class TestAPageWhoseTextLayerLies:
