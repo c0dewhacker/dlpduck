@@ -235,3 +235,13 @@ class TestRetentionRecordsIntentBeforeDeleting:
         events = self._events(audit)
         assert [e for e in events if e["event"] == "retention.started"]
         assert not [e for e in events if e["event"] == "retention.applied"]
+
+
+class TestWhatRetentionCannotDate:
+    def test_a_symlinked_partition_is_left_alone(self, tmp_path):
+        real = tmp_path / "elsewhere"
+        real.mkdir()
+        (tmp_path / "store").mkdir()
+        (tmp_path / "store" / "dt=2020-01-01").symlink_to(real, target_is_directory=True)
+
+        assert eligible_partitions(tmp_path / "store", date(2099, 1, 1)) == []

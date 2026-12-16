@@ -45,8 +45,8 @@ def eligible_partitions(root: Path, cutoff: date) -> list[Path]:
         return []
     out = []
     for p in sorted(root.glob("dt=*")):
-        if not p.is_dir():
-            continue
+        if not p.is_dir() or p.is_symlink():
+            continue  # rmtree refuses a symlink, and would abort the sweep
         try:
             partition_date = date.fromisoformat(p.name.removeprefix("dt="))
         except ValueError:
@@ -68,7 +68,7 @@ def eligible_failures(root: Path, cutoff: date) -> list[Path]:
             metadata = json.loads((folder / "metadata.json").read_text())
             received = date.fromisoformat(metadata["received_at"][:10])
         except (OSError, ValueError, KeyError, TypeError):
-            continue
+            continue  # undatable: kept for inspection, never guessed at
         if received < cutoff:
             eligible.append(folder)
     return eligible

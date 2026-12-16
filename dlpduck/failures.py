@@ -147,6 +147,8 @@ class FailureQueue:
                 # to "document.pdf" for good (this is a display name, not
                 # an identifier — job_id is unaffected either way).
                 original_name = meta.get("filename") or meta.get("source_name") or original_name
+                # A name, never a path: this is joined onto a directory below.
+                original_name = Path(str(original_name)).name or "document.pdf"
             except ValueError:
                 pass
         with tempfile.TemporaryDirectory(dir=self.root, prefix="retry-") as directory:
