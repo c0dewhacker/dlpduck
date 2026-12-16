@@ -153,3 +153,32 @@ def _writer_bytes(writer: PdfWriter) -> bytes:
     output = BytesIO()
     writer.write(output)
     return output.getvalue()
+
+
+def text_over_picture_pdf() -> bytes:
+    """A picture of a card number with ordinary white text laid over it in the
+    same places: what a text extractor reads is not what a person sees."""
+    shown = ["Customer account statement", "Card 4111 1111 1111 1111", "Thank you for banking with us"]
+    cover = [
+        "Quarterly meeting notes agenda", "Meeting notes for the quarter ahead",
+        "Please retain this letter for you",
+    ]
+    with pdfium.PdfDocument(make_pdf([shown], 22, page_size=PAGE_SIZE)) as document:
+        page = document[0]
+        bitmap = page.render(scale=200 / 72, grayscale=True)
+        image = bitmap.to_pil().copy()
+        bitmap.close()
+        text_page = page.get_textpage()
+        rects = [text_page.get_rect(i) for i in range(text_page.count_rects())]
+        text_page.close()
+        page.close()
+    out = BytesIO()
+    pdf = canvas.Canvas(out, pagesize=PAGE_SIZE)
+    pdf.drawImage(ImageReader(image.convert("RGB")), 0, 0, width=PAGE_SIZE[0], height=PAGE_SIZE[1])
+    pdf.setFillColorRGB(1, 1, 1)
+    pdf.setFont("Helvetica", 22)
+    for (left, bottom, _, _), text in zip(rects, cover, strict=False):
+        pdf.drawString(left, bottom, text)
+    pdf.showPage()
+    pdf.save()
+    return out.getvalue()

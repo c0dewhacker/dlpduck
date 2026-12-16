@@ -527,18 +527,25 @@ def _key(text: str) -> str:
 def _is_reread(ocr: _Box, native: list[_Box]) -> bool:
     """Is this OCR box just a re-read of native text already on the page?
 
-    Judged by what the OCR box itself holds, never by how much of a small
-    native run it happens to cover. OCR often returns a whole line as one
-    box: a native "Card:" label beside a card number that lives in an
-    image comes back as one box "Card: 4111 ...", which covers the label
-    completely — and the old test, overlap measured against the smaller
-    box, dropped the box and the card number with it.
+    Judged by what the text says, never by where it sits or how much of a
+    native run it covers.
 
-    A re-read either says nothing the native runs under it do not (its
-    text is contained in theirs), or the native runs span almost all of
-    its width (a re-read with an OCR error in it). Anything else carries
-    text from outside the native layer and is kept; at worst a label is
-    read twice, which no rule minds.
+    How much it covers was the first mistake: OCR often returns a whole
+    line as one box, so a native "Card:" label beside a card number that
+    lives in an image comes back as one box "Card: 4111 ...", which covers
+    the label completely and was dropped with the number in it.
+
+    Position alone was the second, and a worse one. A box sitting over
+    native text was taken for a re-read once the native runs spanned most
+    of its width, whatever either said — so a picture of a card number with
+    ordinary white text laid over it in the same places read as the white
+    text, the number was dropped as its "re-read", and the document
+    archived clean.
+
+    So: a box is a re-read when the native text under it already says what
+    it says, allowing the odd misread character. Anything else carries text
+    from outside the native layer and is kept; at worst a line is read
+    twice, which no rule minds.
     """
     under = [
         n for n in native
@@ -549,17 +556,9 @@ def _is_reread(ocr: _Box, native: list[_Box]) -> bool:
     if not under:
         return False
     ocr_key = _key(ocr.text)
-    if ocr_key and ocr_key in _key("".join(n.text for n in sorted(under, key=lambda n: n.x0))):
-        return True
-    width = max(ocr.x1 - ocr.x0, 1e-6)
-    covered = 0.0
-    edge = ocr.x0
-    for n in sorted(under, key=lambda n: n.x0):
-        lo, hi = max(n.x0, edge), min(n.x1, ocr.x1)
-        if hi > lo:
-            covered += hi - lo
-            edge = hi
-    return covered / width >= 0.9
+    if not ocr_key:
+        return True  # no letters or digits: nothing here to lose
+    return _accounted_for(ocr_key, _key("".join(n.text for n in sorted(under, key=lambda n: n.x0))))
 
 
 def _invisible_char_centres(text_page) -> list[tuple[float, float, bool]]:
