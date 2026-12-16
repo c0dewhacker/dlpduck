@@ -50,6 +50,16 @@ limits:
 extraction:
   dpi: 150
   native_min_chars: 20             # per page
+  # Also OCR pages that already have a text layer, and keep any line OCR
+  # sees that the layer does not account for (as a second line beside it,
+  # so every rule sees both). The text layer is not always what is shown:
+  # a font with no Unicode mapping extracts as raw character codes that
+  # look like ordinary text, and text hidden under a picture of other text
+  # reads as "visible" to the extractor and not to a person. Off by default
+  # because it costs OCR time on every page, a few seconds each, so raise
+  # timeout_seconds with it. A page too large to render safely then fails
+  # closed (degraded -> quarantine) instead of passing on its text layer.
+  verify_native: false
   # A page OCR reads nothing from fails closed (degraded -> quarantine)
   # unless it is measurably blank: at most this fraction of it dark. Lets
   # the blank backs of duplex scans through; 0 treats every empty page as

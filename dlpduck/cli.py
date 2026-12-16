@@ -126,6 +126,7 @@ def scan(pdf_path: str, config_path: str) -> None:
         max_pages=config.limits.max_pages,
         memory_mb=config.extraction.worker_memory_mb,
         blank_max_ink=config.extraction.blank_page_max_ink,
+        verify_native=config.extraction.verify_native,
     )
     extractor.NATIVE_MIN_CHARS = config.extraction.native_min_chars
     engine = DLPEngine(
@@ -193,6 +194,7 @@ def test_rules(corpus: str, config_path: str, rule_id: str | None) -> None:
         max_pages=config.limits.max_pages,
         memory_mb=config.extraction.worker_memory_mb,
         blank_max_ink=config.extraction.blank_page_max_ink,
+        verify_native=config.extraction.verify_native,
     )
     extractor.NATIVE_MIN_CHARS = config.extraction.native_min_chars
     engine = DLPEngine(

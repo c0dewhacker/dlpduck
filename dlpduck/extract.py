@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pypdfium2 as pdfium
+import regex
 from pypdfium2 import raw as pdfium_c
 from rapidocr_onnxruntime import RapidOCR
 
@@ -83,8 +84,10 @@ class LineExtractor:
         max_pages: int | None = None,
         memory_mb: int | None = None,
         blank_max_ink: float | None = None,
+        verify_native: bool = False,
     ):
         self.dpi = dpi
+        self.verify_native = verify_native
         if blank_max_ink is not None:
             self.BLANK_MAX_INK = blank_max_ink
         self.isolate = isolate
@@ -106,7 +109,7 @@ class LineExtractor:
             return extract_isolated(
                 pdf_bytes, self.dpi, self.NATIVE_MIN_CHARS, self.timeout,
                 max_pages=self.max_pages, memory_mb=self.memory_mb,
-                blank_max_ink=self.BLANK_MAX_INK,
+                blank_max_ink=self.BLANK_MAX_INK, verify_native=self.verify_native,
             )
         return self._extract(pdf_bytes)
 
@@ -224,7 +227,15 @@ class LineExtractor:
         # Restore the content order used by unrotated and other rotated pages.
         if rotation == 90:
             native.reverse()
-        if enough_native and not has_images:
+        # With verify_native a page that has a text layer is read by OCR too,
+        # and anything OCR sees that the text layer does not account for is
+        # kept as a second reading. The text layer is not always what is
+        # shown: a font with no Unicode mapping extracts as its raw character
+        # codes, which look like ordinary text, and text hidden under a
+        # picture of other text is "visible" to the extractor and not to a
+        # reader. Without this, such a page is read once, from the layer.
+        verify = self.verify_native and enough_native
+        if enough_native and not has_images and not verify:
             return _PageResult([_Row(t, "native", None) for t in native], "native", None)
 
         scale = self._safe_dpi(page) / 72
@@ -300,9 +311,22 @@ class LineExtractor:
             if hidden:
                 rows = self._with_alternates(rows, self._cluster(hidden))
             ocr_used = bool(extra)
+            if verify:
+                # _is_reread decides by position, so OCR text sitting over
+                # native text is taken for a re-read even when it says
+                # something else. Judge by what the text says.
+                rows, differed = self._add_disagreements(rows, ocr_boxes)
+                ocr_used = ocr_used or differed
             return _PageResult(
                 rows, "mixed" if ocr_used else "native", conf if ocr_used else None
             )
+
+        if verify:
+            # A page read from its text layer, checked against OCR.
+            rows, differed = self._add_disagreements(
+                [_Row(t, "native", None) for t in native], ocr_boxes
+            )
+            return _PageResult(rows, "mixed" if differed else "native", conf if differed else None)
 
         if not ocr_boxes:
             if ink is not None and self.BLANK_MAX_INK > 0 and ink <= self.BLANK_MAX_INK:
@@ -338,6 +362,40 @@ class LineExtractor:
                 )
             )
         return boxes
+
+    def _add_disagreements(
+        self, rows: list[_Row], ocr_boxes: list[_Box]
+    ) -> tuple[list[_Row], bool]:
+        """`rows`, plus each OCR line that the rows do not account for.
+
+        Compared by what the text says, not where it sits, so a different
+        line break, or a misread character or two, is not a disagreement.
+        A line that is one is kept as a second reading beside the line at
+        the same relative place on the page, so it never shifts a
+        header/footer window. Returns (rows, whether any line was added).
+        """
+        if not ocr_boxes or not rows:
+            return rows, False
+        # Group each primary row with the alternates already attached to it.
+        groups: list[list[_Row]] = []
+        for row in rows:
+            if row.anchor is None or not groups:
+                groups.append([row])
+            else:
+                groups[-1].append(row)
+        haystack = "".join(_key(group[0].text) for group in groups)
+        ocr_rows = self._cluster(ocr_boxes)
+        added = False
+        for index, line in enumerate(ocr_rows):
+            key = _key(line.text)
+            if len(key) < 3 or _accounted_for(key, haystack):
+                continue
+            anchor = min(len(groups) - 1, index * len(groups) // len(ocr_rows))
+            groups[anchor].append(
+                _Row(line.text, "ocr", line.confidence, line.cy, anchor=anchor)
+            )
+            added = True
+        return [row for group in groups for row in group], added
 
     @staticmethod
     def _with_alternates(primary: list[_Row], layer: list[_Row]) -> list[_Row]:
@@ -424,6 +482,24 @@ class LineExtractor:
                 current = [b]
         rows.append(current)
         return rows
+
+
+def _accounted_for(key: str, haystack: str) -> bool:
+    """Does `haystack` (the page's text layer, reduced by `_key`) already
+    say `key`? Exactly, or within about one error in ten characters — OCR
+    misreads a character here and there, and that is not a disagreement."""
+    if key in haystack:
+        return True
+    errors = min(len(key) // 10, 8)
+    if errors == 0:
+        return False
+    try:
+        return (
+            regex.search(f"(?:{regex.escape(key)}){{e<={errors}}}", haystack, timeout=2.0)
+            is not None
+        )
+    except TimeoutError:
+        return False  # unsure counts as a difference: keeping a line costs nothing
 
 
 def _looks_sideways(result) -> bool:

@@ -78,6 +78,14 @@ class ExtractionConfig(BaseModel):
     # every scan fails closed as degraded. Null removes the cap.
     worker_memory_mb: int | None = Field(default=4096, ge=512)
     native_min_chars: int = Field(default=20, ge=0)  # evaluated per page
+    # Also OCR pages that have a text layer, and keep any line OCR sees that
+    # the layer does not account for. The layer is not always what is shown:
+    # a font with no Unicode mapping extracts as raw character codes that
+    # look like ordinary text, and text hidden under a picture of other text
+    # is visible to the extractor and not to a reader. Costs a few seconds
+    # per page, so raise timeout_seconds with it; a page too large to render
+    # safely then fails closed instead of passing on its text layer alone.
+    verify_native: bool = False
     # A page OCR reads nothing from is degraded (and so quarantines the
     # document) unless at most this fraction of it is dark — i.e. it really
     # is blank, like the back of a duplex scan. Tight by default: about 200
