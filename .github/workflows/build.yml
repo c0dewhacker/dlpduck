@@ -30,7 +30,7 @@ jobs:
       - name: Build wheel and source distribution
         run: uv build --out-dir dist
       - name: Validate distribution metadata
-        run: uvx twine check dist/*
+        run: uvx twine@7.0.0 check dist/*
       - name: Install the wheel into a clean environment
         run: |
           set -euo pipefail

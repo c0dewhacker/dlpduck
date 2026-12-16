@@ -2,7 +2,10 @@
 # Resolve and install dependencies with uv, then install dlpduck itself as a
 # regular (non-editable) package into the same venv — so the runtime stage
 # only needs to copy one self-contained directory, not the source tree too.
-FROM python:3.12-slim AS builder
+# Base images are pinned by digest (the tag is kept for readability and for
+# Dependabot's docker ecosystem, which refreshes both together): a floating tag
+# would let a release image silently differ from the one that was tested.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.8.22 /uv /uvx /bin/
 
 ENV UV_LINK_MODE=copy \
@@ -29,7 +32,7 @@ RUN uv sync --locked --no-dev --group docker --no-editable && \
       opencv-python-headless==5.1.0.95
 
 # ─── Stage 2: runtime ──────────────────────────────────────────────────────
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
 
 # Everything dlpduck touches — archived/quarantined PDFs, the content
 # store, the audit log — is sensitive (see config.example.yaml's `umask`).
