@@ -66,7 +66,7 @@ documents under new rules, approve releases, and purge retained content.
 ## How it works
 
 1. The watcher waits until a PDF (or a TIFF/JPEG/PNG scan, converted losslessly to PDF) stops changing, then moves it into staging.
-2. Each page uses native text when suitable and OCR when it is sparse; on a page with both, native text is kept and OCR adds only what is inside the images. An invisible text layer, such as a scanner's own OCR, never overrides DLPDuck's reading of the image. A page scanned sideways is detected and read the right way round. A measurably blank page is not treated as a failed one.
+2. Each page uses native text when suitable and OCR when it is sparse; on a page with both, native text is kept and OCR adds only what is inside the images. An invisible text layer, such as a scanner's own OCR, never overrides DLPDuck's reading of the image. OCR text over native text counts as a re-read only if the native text already says the same (allowing a misread character), so a picture of a value under unrelated text is still scanned. A page scanned sideways is detected and read the right way round. A measurably blank page is not treated as a failed one.
 3. Rules inspect lines or the complete document and mask every recorded match.
 4. Enrichment plugins can add routing context before the final decision.
 5. Clean documents enter the archive; matches, incomplete extraction and pages OCR could barely read enter quarantine.
@@ -503,7 +503,7 @@ dlpduck redact-audit --config config.yaml \
   --seq 4182 --field query --reason "erasure request 41"
 ```
 
-Redaction replaces selected event fields with `[redacted]`, preserves the chain, and records who performed it and why. Purge and retention record intent before making irreversible changes.
+Redaction replaces selected event fields with `[redacted]`, preserves the chain, and records who performed it and why. Purge and retention record intent before making irreversible changes. Retention skips symlinked partitions, and keeps failed jobs whose metadata it cannot date.
 
 ---
 
