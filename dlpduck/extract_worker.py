@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,25 @@ EXIT_TOO_LARGE = 6
 
 class WorkerFailed(RuntimeError):
     """The worker exited without a result the parent can use."""
+
+
+# What the worker may inherit. It parses untrusted files with PDFium, PIL and
+# an ONNX model, any of which could be exploited, so it must not be able to
+# read the daemon's secrets (the HMAC key, the session and OIDC secrets, a
+# webhook secret: all arrive as environment variables, under names the
+# config chooses) out of its own environment. Everything else is dropped.
+_WORKER_ENV_NAMES = frozenset({
+    "PATH", "HOME", "LANG", "TZ", "TMPDIR", "VIRTUAL_ENV", "LD_LIBRARY_PATH",
+    "DLPDUCK_LOG_LEVEL", "DLPDUCK_TRACE_CONTENT_OUTPUT", "SYSTEMROOT",
+})
+_WORKER_ENV_PREFIXES = ("LC_", "PYTHON", "OMP_", "MKL_", "OPENBLAS_", "ORT_")
+
+
+def _worker_env() -> dict[str, str]:
+    return {
+        name: value for name, value in os.environ.items()
+        if name in _WORKER_ENV_NAMES or name.startswith(_WORKER_ENV_PREFIXES)
+    }
 
 
 def run_isolated(
@@ -68,7 +88,7 @@ def run_isolated(
             result = subprocess.run(  # noqa: S603 — fixed Python module, no shell
                 [sys.executable, "-m", "dlpduck.extract_worker", spec],
                 input=payload, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                timeout=timeout, check=False,
+                timeout=timeout, check=False, env=_worker_env(),
             )
         except subprocess.TimeoutExpired:
             raise TimeoutError(f"{task} exceeded {timeout:g} seconds") from None
