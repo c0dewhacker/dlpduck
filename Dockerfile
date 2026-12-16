@@ -5,7 +5,7 @@
 # Base images are pinned by digest (the tag is kept for readability and for
 # Dependabot's docker ecosystem, which refreshes both together): a floating tag
 # would let a release image silently differ from the one that was tested.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.8.22 /uv /uvx /bin/
 
 ENV UV_LINK_MODE=copy \
@@ -32,7 +32,7 @@ RUN uv sync --locked --no-dev --group docker --no-editable && \
       opencv-python-headless==5.1.0.95
 
 # ─── Stage 2: runtime ──────────────────────────────────────────────────────
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS runtime
 
 # Everything dlpduck touches — archived/quarantined PDFs, the content
 # store, the audit log — is sensitive (see config.example.yaml's `umask`).
