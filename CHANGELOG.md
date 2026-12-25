@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.13](https://github.com/c0dewhacker/dlpduck/compare/v0.1.12...v0.1.13) (2026-12-25)
+
+
+### Bug Fixes
+
+* bad drop-folder entries, non-UTF-8 names, re-sent documents, form fields ([#54](https://github.com/c0dewhacker/dlpduck/issues/54)) ([4286142](https://github.com/c0dewhacker/dlpduck/commit/428614256f28f50519a3506ff8fa2d98cb93fcdd))
+* quarantined text in search, purged text on reprocess, torn audit lines, login throttle ([#56](https://github.com/c0dewhacker/dlpduck/issues/56)) ([bee6646](https://github.com/c0dewhacker/dlpduck/commit/bee6646e887ad7f199549cf4d0da926cd413336a))
+
 ## [0.1.12](https://github.com/c0dewhacker/dlpduck/compare/v0.1.11...v0.1.12) (2026-12-16)
 
 
