@@ -9,6 +9,17 @@ from pathlib import Path
 from typing import Any
 
 
+def printable_name(name: str) -> str:
+    """A filename as text that can always be encoded as UTF-8.
+
+    A name whose bytes are not UTF-8 (a scanner writing Latin-1 over FTP)
+    reaches Python holding lone surrogates. JSON stores those happily, and
+    then every page that shows the name fails to encode. For display and
+    records only: opening the file still needs the original.
+    """
+    return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in name)
+
+
 class Severity(str, Enum):
     INFO = "INFO"
     LOW = "LOW"
@@ -165,6 +176,9 @@ class JobContext:
     reason: str | None = None
     audit_fields: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    # The last assessment of this same document, when its PDF was deleted
+    # and it has now arrived again. None for every ordinary job.
+    supersedes_seq: int | None = None
 
     @property
     def highest_severity(self) -> Severity | None:

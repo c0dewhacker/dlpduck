@@ -435,6 +435,16 @@ What it costs, and what it changes:
 - **Page counts.** `ocr_page_count` counts pages where OCR contributed text, so
   a page that was checked and agreed is not counted.
 
+### Form fields and annotations
+
+Values typed into PDF form fields, and the text of annotations such as notes
+and text boxes, are not part of a page's text layer. DLPDuck reads them
+separately and scans them as extra lines, placed beside the page line at about
+the same height. What it reads is the stored value. A form or annotation can
+be drawn showing something other than its stored value; `verify_native: true`
+also checks what is drawn. Values held by a field that appears on no page, and
+XFA-only forms, are not read.
+
 ### How rules see OCR text
 
 OCR output is noisier than typed text, so rules are matched against

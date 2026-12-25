@@ -43,6 +43,7 @@ from dlpduck.search import (
     audit_terms,
 )
 from dlpduck.search import search as run_search
+from dlpduck.types import printable_name
 
 PAGE_SIZE = 100
 # One export is one query: large enough for a real investigation, bounded
@@ -78,7 +79,7 @@ def _csv_cell(value: Any) -> str:
     snippets come from untrusted documents; a cell starting with = + - @
     (or a tab/CR that some importers strip first) is executed by Excel and
     LibreOffice when the export is opened."""
-    text = "" if value is None else str(value)
+    text = "" if value is None else printable_name(str(value))
     if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + text
     return text

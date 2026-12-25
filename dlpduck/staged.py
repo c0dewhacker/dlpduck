@@ -53,7 +53,7 @@ class PipelineStaged(PipelineCommit):
                 from dlpduck.reprocess import latest_index_rows
 
                 existing = latest_index_rows(self.index_root, job_ids=[duplicate_id])
-                if existing:
+                if existing and self._document_retained(existing[0]):
                     received_at, receipt_metadata = self._record_duplicate_arrival(
                         duplicate_id, pdf_path, source.opened, metadata_path, source.data,
                         event="job.received_again",
@@ -117,6 +117,20 @@ class PipelineStaged(PipelineCommit):
             self.reject_at_claim(pdf_path, type(exc).__name__, str(exc))
             return None
 
+    def _document_retained(self, row: dict) -> bool:
+        """Is this indexed job's PDF still stored? The recorded path is
+        checked first; the roots only when it is missing, since a crash
+        midway through a release or an escalation leaves the file moved
+        and the index still naming the old place."""
+        if Path(row["archive_path"]).is_file():
+            return True
+        destination = self.config.destination
+        return any(
+            path.is_file()
+            for root in (destination.archive, destination.quarantine)
+            for path in root.glob(f"dt=*/{row['job_id']}.pdf")
+        )
+
     def _finish_staged(self, ctx: JobContext) -> JobContext:
         """A claimed job with no extraction done yet: short-circuit it as
         a duplicate of an already-indexed job, or extract, scan, and
@@ -128,7 +142,17 @@ class PipelineStaged(PipelineCommit):
         from dlpduck.reprocess import latest_index_rows
 
         existing = latest_index_rows(self.index_root, job_ids=[ctx.job_id])
-        if existing:
+        if existing and not self._document_retained(existing[0]):
+            # Seen before, but the PDF has since been hard-purged or aged
+            # out. Calling this arrival a duplicate would delete the only
+            # copy there is, so it is ingested as a further assessment.
+            ctx.supersedes_seq = existing[0]["assessment_seq"]
+            self.audit.append(
+                "job.received_after_deletion", job_id=ctx.job_id,
+                receipt_id=self._manifest(ctx).get("receipt_id"),
+                supersedes_seq=ctx.supersedes_seq,
+            )
+        elif existing:
             prior = existing[0]
             ctx.disposition, ctx.reason = prior["disposition"], "duplicate_receipt"
             manifest = self._manifest(ctx)

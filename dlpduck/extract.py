@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 from dataclasses import dataclass
 
@@ -123,6 +124,10 @@ class LineExtractor:
                 raise
 
             with document:
+                # Before any page is loaded: without a form environment
+                # PDFium neither reports field values nor draws them, so a
+                # filled-in form looked empty even to OCR.
+                document.init_forms()
                 if self.max_pages is not None and len(document) > self.max_pages:
                     raise TooManyPages(len(document))
                 out = DocumentText(page_count=len(document))
@@ -131,6 +136,7 @@ class LineExtractor:
                     page = document[idx]
                     try:
                         result = self._page_rows(page)
+                        annotated = _annotation_text(document, page)
                     except Exception:
                         logger.debug("page %d failed to extract", idx + 1, exc_info=True)
                         out.degraded = True  # -> quarantine, never silently drop a page
@@ -138,7 +144,10 @@ class LineExtractor:
                         continue
                     finally:
                         page.close()
-                    rows = result.rows
+                    # Judged on the page itself: an annotation being readable
+                    # says nothing about a page that was not.
+                    unread = not result.rows and result.kind != "blank"
+                    rows = _with_annotations(result.rows, annotated)
                     # A second reading shares the position of the row it
                     # re-reads, so header/footer windows count only the
                     # page's real lines.
@@ -152,7 +161,7 @@ class LineExtractor:
                             positions.append(row.anchor)
                     if result.kind == "blank":
                         out.blank_page_count += 1
-                    elif not rows:
+                    elif unread:
                         out.degraded = True
                     if result.kind in ("ocr", "mixed", "blank"):
                         out.ocr_page_count += 1
@@ -482,6 +491,92 @@ class LineExtractor:
                 current = [b]
         rows.append(current)
         return rows
+
+
+# Drawn by no reader as text: a link's target, and the window of a comment
+# whose own annotation already carries the words.
+_SILENT_ANNOTATIONS = (pdfium_c.FPDF_ANNOT_LINK, pdfium_c.FPDF_ANNOT_POPUP)
+
+
+def _wide_string(call) -> str:
+    """Read a string from one of PDFium's "ask for the size, then fill the
+    buffer" functions. `call(buffer, bytes)` returns the size in bytes."""
+    size = call(None, 0)
+    if size <= 2:  # just the terminator
+        return ""
+    buffer = (pdfium_c.FPDF_WCHAR * (size // 2 + 1))()
+    call(buffer, size)
+    return ctypes.string_at(buffer, size - 2).decode("utf-16-le", errors="ignore")
+
+
+def _annotation_text(document, page) -> list[tuple[float, str]]:
+    """What a page's form fields and annotations say, as (how far down the
+    page from 0 to 1, line of text).
+
+    None of it is in the page's own text layer, so a card number typed into
+    a form field used to be archived as clean.
+    """
+    out: list[tuple[float, str]] = []
+    _, bottom, _, top = page.get_cropbox()
+    for index in range(pdfium_c.FPDFPage_GetAnnotCount(page)):
+        annot = pdfium_c.FPDFPage_GetAnnot(page, index)
+        if not annot:
+            continue
+        try:
+            subtype = pdfium_c.FPDFAnnot_GetSubtype(annot)
+            if subtype in _SILENT_ANNOTATIONS:
+                continue
+            texts = [
+                _wide_string(
+                    lambda buf, n, a=annot: pdfium_c.FPDFAnnot_GetStringValue(a, b"Contents", buf, n)
+                )
+            ]
+            if subtype == pdfium_c.FPDF_ANNOT_WIDGET and document.formenv:
+                texts.append(
+                    _wide_string(
+                        lambda buf, n, a=annot: pdfium_c.FPDFAnnot_GetFormFieldValue(
+                            document.formenv, a, buf, n
+                        )
+                    )
+                )
+            rect = pdfium_c.FS_RECTF()
+            down = 0.0
+            if pdfium_c.FPDFAnnot_GetRect(annot, rect) and top > bottom:
+                down = min(1.0, max(0.0, (top - (rect.top + rect.bottom) / 2) / (top - bottom)))
+            out.extend(
+                (down, line.strip()) for text in texts for line in text.splitlines() if line.strip()
+            )
+        finally:
+            pdfium_c.FPDFPage_CloseAnnot(annot)
+    return out
+
+
+def _with_annotations(rows: list[_Row], annotated: list[tuple[float, str]]) -> list[_Row]:
+    """`rows` plus each annotation line that no row already contains.
+
+    Added like a second reading, sharing the position of the line about as
+    far down the page, so header and footer windows still count only the
+    page's own lines. On a page with no lines, they are the lines.
+    """
+    said = [row.text for row in rows]
+    extra = [(down, text) for down, text in annotated if not any(text in s for s in said)]
+    if not extra:
+        return rows
+    if not rows:
+        return [_Row(text, "native", None) for _, text in sorted(extra, key=lambda e: e[0])]
+    primary = sum(row.anchor is None for row in rows)
+    by_anchor: dict[int, list[_Row]] = {}
+    for down, text in extra:
+        anchor = min(primary - 1, int(down * primary))
+        by_anchor.setdefault(anchor, []).append(_Row(text, "native", None, anchor=anchor))
+    out: list[_Row] = []
+    position = -1
+    for row in rows:
+        if row.anchor is None:
+            out.extend(by_anchor.get(position, []))
+            position += 1
+        out.append(row)
+    return out + by_anchor.get(position, [])
 
 
 def _accounted_for(key: str, haystack: str) -> bool:

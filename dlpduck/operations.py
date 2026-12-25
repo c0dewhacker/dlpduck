@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from dlpduck.durability import FileAlreadyExists, atomic_write, write_atomically
+from dlpduck.types import printable_name
 
 logger = logging.getLogger("dlpduck.operations")
 
@@ -224,6 +225,7 @@ class OperationalStore:
         for path in (self.receipts_root / job_id).glob("*.json"):
             record = _read_json(path)
             if record is not None:
+                record["filename"] = printable_name(record.get("filename", ""))
                 rows.append(record)
         rows.sort(key=lambda r: r.get("received_at", ""), reverse=True)
         return rows
@@ -247,7 +249,7 @@ class OperationalStore:
                 if earliest is None or record.get("received_at", "") < earliest.get("received_at", ""):
                     earliest = record
             if earliest is not None:
-                names[job_dir.name] = earliest["filename"]
+                names[job_dir.name] = printable_name(earliest["filename"])
         return names
 
     # ── sessions ─────────────────────────────────────────────────────
