@@ -499,7 +499,7 @@ dlpduck compact-index --config config.yaml --commit
 dlpduck reindex --config config.yaml --commit
 ```
 
-Stores use UTC `dt=YYYY-MM-DD` partitions. Configure retention per store; unset windows keep data indefinitely. `compact-index` merges completed daily index partitions, while `reindex` reconstructs missing index rows without restoring content previously recorded as purged.
+Stores use UTC `dt=YYYY-MM-DD` partitions. Configure retention per store; unset windows keep data indefinitely. `compact-index` merges completed daily index partitions, while `reindex` reconstructs missing index rows without restoring content previously recorded as purged. A bulk `reprocess --mode extract` does not restore it either: name the job with `--job` to do that, which is audited as `content.restored`.
 
 ---
 
@@ -553,7 +553,9 @@ before retrying. Failed documents follow `retention.documents_days`.
 
 A document counts as quarantined if its disposition says so, a release is
 pending, **or** the file physically sits under the quarantine root — one rule
-gates both whether its PDF opens and whether a search snippet shows. `dlp_admin`
+gates both whether its PDF opens and whether search covers its text. Without
+`jobs.pdf.read.quarantined`, search leaves quarantined documents out and says so,
+since a match alone reveals what a document contains; find them in Jobs. `dlp_admin`
 is the superuser role; `auditor` is its opposite (audit trail and masked hits,
 never document text, the PDF, or cleartext).
 
@@ -577,7 +579,7 @@ never document text, the PDF, or cleartext).
 | `search <query>` | Full-text search: all words required, `"phrases"`, `-exclusions`; filter by severity, rule, disposition, source, hits, dates. `--json` for scripts. |
 | `jobs` | List current assessments with the same filters, from the index alone. `--json` for scripts. |
 | `correlate` | Every document holding one sensitive value — from a hit's `--hmac`, or `--value` (prompted, never on the command line). Works after content is purged. |
-| `reprocess` | Re-run the current ruleset over already-ingested jobs. Preview by default; `--commit` to apply. `--mode extract` re-runs OCR too. |
+| `reprocess` | Re-run the current ruleset over already-ingested jobs. Preview by default; `--commit` to apply. `--mode extract` re-runs OCR too; purged text is only stored again for a job named with `--job`. |
 | `release <job_id>` | Carry out a pending de-escalation (quarantine → archive). |
 | `purge-content <job_id>` | Soft purge; `--hard` also deletes the PDF. |
 | `retention` | Show what's past each retention window. Dry run; `--apply` to delete. |

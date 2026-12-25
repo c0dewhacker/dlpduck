@@ -292,7 +292,9 @@ def reprocess(
     checked_mode = parse_mode(mode)  # click already constrains it; this narrows the type
     try:
         if do_commit:
-            summary = reprocessor.commit(job_ids=ids, start=start, end=end, mode=checked_mode)
+            summary = reprocessor.commit(
+                job_ids=ids, start=start, end=end, mode=checked_mode, actor=getpass.getuser()
+            )
         else:
             summary = reprocessor.preview(job_ids=ids, start=start, end=end, mode=checked_mode)
     except AssessmentExists as exc:
@@ -319,6 +321,13 @@ def reprocess(
                 f"{summary.content_refreshed} job(s) had content re-extracted and saved "
                 "with no verdict change (e.g. recovering previously lost content)",
                 fg="green",
+            )
+        if summary.content_withheld:
+            click.secho(
+                f"{summary.content_withheld} job(s) were assessed from the PDF without storing "
+                "their text, because it had been purged. To restore one deliberately, name it "
+                "with --job",
+                fg="yellow",
             )
         if summary.count("deescalate"):
             click.secho(
@@ -713,7 +722,7 @@ def reindex(config_path: str, do_commit: bool) -> None:
             "    written back. Re-extracting it would make erased content searchable again "
             "and silently\n"
             "    reverse someone's erasure. To restore it deliberately, run `dlpduck reprocess "
-            "--mode extract`.",
+            "--mode extract --commit --job <job_id>`.",
             fg="yellow",
         )
 

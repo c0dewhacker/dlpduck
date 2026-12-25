@@ -33,6 +33,13 @@ with the fresh text (the content store holds only the current text, not
 a history) and writes real, re-derived
 page_count / ocr_page_count / min_ocr_confidence / degraded rather than
 carrying the old ones forward.
+
+A purge outranks extract mode. The PDF outlives a soft purge, so
+re-extracting it would put the erased text back; a job whose content was
+purged is therefore reassessed without its text being stored, unless the
+run names that job, which is the deliberate way to restore it. A purge
+that lands after the run was asked for wins even then. Text put back where
+there was none is audited as `content.restored`.
 """
 
 from __future__ import annotations
@@ -42,9 +49,9 @@ import logging
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from dlpduck.content import read_document_text, write_content_row
+from dlpduck.content import has_content, read_document_text, write_content_row
 from dlpduck.disposition import decide
 from dlpduck.durability import move_durably, write_atomically
 from dlpduck.engine import DLPEngine
@@ -254,6 +261,9 @@ class ReprocessSummary:
     # (and was) re-extracted anyway — e.g. recovering previously-purged
     # content. Not counted in `written`, since no new assessment row exists.
     content_refreshed: int = 0
+    # extract mode only: re-extracted and assessed, but the text was not
+    # stored because the job's content had been purged.
+    content_withheld: int = 0
 
     def count(self, direction: Direction) -> int:
         return sum(1 for o in self.outcomes if o.direction == direction)
@@ -268,6 +278,23 @@ class ReleaseResult:
     job_id: str
     released: bool
     reason_denied: str | None = None  # set when released is False
+
+
+# Either one means the content was meant to go: an interrupted purge leaves
+# only the first, and may or may not have deleted anything.
+_PURGE_EVENTS = ("purge.started", "content.purged")
+
+
+@dataclass(frozen=True)
+class _PurgeGuard:
+    """What an extract-mode run knew about purges when it was asked for,
+    so each write can tell, under the lock, whether to store the text."""
+
+    since_seq: int  # audit seq of the request; a later purge always wins
+    since: date  # the day of that event, so older partitions are not re-read
+    purged: frozenset[str]  # jobs with a purge on record when the run began
+    named: bool  # the caller listed these jobs, rather than sweeping
+    actor: str | None
 
 
 _ESCALATING = {"quarantine"}
@@ -428,12 +455,19 @@ class Reprocessor:
         start: date | None = None,
         end: date | None = None,
         mode: Mode = "rules",
+        actor: str | None = None,
+        requested: dict[str, Any] | None = None,
     ) -> ReprocessSummary:
         """Append a new assessment for every job whose verdict actually
         changes. Escalations move the PDF into quarantine immediately;
         de-escalations are recorded with release_pending=True and leave
         the PDF exactly where it is. In "extract" mode, a changed job's
-        content-store entry is also refreshed with the newly extracted text.
+        content-store entry is also refreshed with the newly extracted text,
+        except where that would undo a purge (see the module docstring).
+
+        `requested` is the audit event that recorded the request, when it
+        was made earlier than this call: the console queues the work, and a
+        purge made while it waits must count as the later decision.
 
         Deliberately NOT @serialized: "extract" mode re-runs OCR per job,
         and the global lock would otherwise block unrelated work for the
@@ -447,12 +481,24 @@ class Reprocessor:
         summary = ReprocessSummary(ruleset_version=self.ruleset_version, scope_size=len(rows))
         logger.debug("reprocess (mode=%s): %d job(s) in scope", mode, len(rows))
 
-        self.audit.append(
+        actor = actor or (requested or {}).get("actor")
+        started = self.audit.append(
             "reprocess.started",
             ruleset_version=self.ruleset_version,
             scope_size=len(rows),
             mode=mode,
+            **({"actor": actor} if actor else {}),
         )
+        guard = None
+        if mode == "extract":
+            asked = requested or started
+            guard = _PurgeGuard(
+                since_seq=asked["seq"],
+                since=datetime.fromisoformat(asked["ts"]).date(),
+                purged=frozenset(self.audit.job_ids_with_event(*_PURGE_EVENTS)),
+                named=bool(job_ids),
+                actor=actor,
+            )
 
         for row in rows:
             outcome, new_hits, new_disposition, fresh_text = self._evaluate(row, mode)
@@ -477,8 +523,10 @@ class Reprocessor:
                     # been purged and is only just being recovered. That's
                     # a real state change worth keeping even though it
                     # doesn't warrant a whole new assessment row.
-                    self._refresh_content_only(row, fresh_text)
-                    summary.content_refreshed += 1
+                    if self._store_unchanged_text(row, fresh_text, guard):
+                        summary.content_refreshed += 1
+                    else:
+                        summary.content_withheld += 1
                 continue
 
             if new_hits is None or new_disposition is None:
@@ -491,8 +539,12 @@ class Reprocessor:
                     f"reassessment of {row['job_id']} reached the write with no verdict "
                     f"(direction={outcome.direction})"
                 )
-            self._write_assessment(row, new_hits, new_disposition, outcome.direction, fresh_text)
+            stored = self._write_assessment(
+                row, new_hits, new_disposition, outcome.direction, fresh_text, guard
+            )
             summary.written += 1
+            if fresh_text is not None and not stored:
+                summary.content_withheld += 1
 
         self.audit.append(
             "reprocess.completed",
@@ -504,6 +556,7 @@ class Reprocessor:
             deescalated=summary.count("deescalate"),
             content_unavailable=summary.count("content_unavailable"),
             errors=summary.count("error"),
+            content_withheld=summary.content_withheld,
         )
         logger.debug(
             "reprocess (mode=%s) done: %d written, %d escalated, %d deescalated, %d unavailable",
@@ -573,7 +626,9 @@ class Reprocessor:
         new_disposition: str,
         direction: Direction,
         fresh_text: DocumentText | None = None,
-    ) -> None:
+        guard: _PurgeGuard | None = None,
+    ) -> bool:
+        """Returns whether `fresh_text` was stored along with the verdict."""
         job_id = prior["job_id"]
         new_seq = prior["assessment_seq"] + 1
         current = latest_index_rows(self.index_root, job_ids=[job_id])
@@ -617,7 +672,8 @@ class Reprocessor:
             "metadata": prior["metadata"],
             "audit_fields": prior["audit_fields"],
         }
-        self._commit_transition(prior, row, fresh_text, {
+        store_text = fresh_text is not None and self._may_store_text(job_id, guard)
+        self._commit_transition(prior, row, fresh_text if store_text else None, {
             "event": "job.reassessed", "job_id": job_id, "direction": direction,
             "from_assessment_seq": prior["assessment_seq"], "to_assessment_seq": new_seq,
             "from_ruleset_version": prior["ruleset_version"], "to_ruleset_version": self.ruleset_version,
@@ -625,6 +681,50 @@ class Reprocessor:
             "old_hit_count": prior["hit_count"], "new_hit_count": len(new_hits),
             "release_pending": release_pending,
         })
+        return store_text
+
+    @serialized
+    def _store_unchanged_text(
+        self, row: dict, text: DocumentText, guard: _PurgeGuard | None
+    ) -> bool:
+        """The verdict stands and only the text is new. Under the lock a
+        purge takes, so the two cannot interleave."""
+        if not self._may_store_text(row["job_id"], guard):
+            return False
+        self._refresh_content_only(row, text)
+        return True
+
+    def _may_store_text(self, job_id: str, guard: _PurgeGuard | None) -> bool:
+        """Would storing this text undo a purge? The caller holds the
+        operation lock, which purge_content also takes, so the answer
+        still holds when the text is written.
+
+        A purge on record does not settle it alone: the job may since have
+        been restored, or received again, and then has content to refresh.
+        """
+        missing = not has_content(self.content_root, job_id)
+        was_purged = False
+        if guard is not None:
+            if any(
+                e.get("event") in _PURGE_EVENTS and e.get("seq", 0) > guard.since_seq
+                for e in self.audit.events_for_job(job_id, since=guard.since)
+            ):
+                return False
+            was_purged = job_id in guard.purged
+            if was_purged and missing and not guard.named:
+                return False
+        if missing:
+            # Before the write, as a purge records its intent: a crash in
+            # between leaves a restore on record that did not finish,
+            # never restored text with nothing to explain it.
+            self.audit.append(
+                "content.restored",
+                job_id=job_id,
+                source="pdf",
+                after_purge=was_purged,
+                **({"actor": guard.actor} if guard is not None and guard.actor else {}),
+            )
+        return True
 
     def _destination_path(self, job_id, received_at, current_path, into):
         """Where a move into `into` will leave this job's PDF.

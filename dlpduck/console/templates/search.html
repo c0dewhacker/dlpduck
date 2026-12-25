@@ -19,6 +19,9 @@
 </form>
 <p class="note">Every word must appear; <span class="mono">"quoted phrases"</span> match together, even across a line break; <span class="mono">-word</span> excludes. Case is ignored.
   To find every document holding one specific value, use <a href="/correlate">Correlate</a>.</p>
+{% if not may_search_contained %}
+<p class="note">Quarantined documents are not searched: matching their text needs jobs.pdf.read.quarantined. Find them in <a href="/jobs?disposition=quarantine">Jobs</a>.</p>
+{% endif %}
 
 {% if error %}
 <p class="note" style="color:var(--crit);">{{ error }}</p>
@@ -41,9 +44,7 @@
         <td>{% if r.highest_severity %}<span class="chip {{ r.highest_severity|lower }}">{{ r.highest_severity }}</span>{% else %}&mdash;{% endif %}</td>
         <td class="mono">{{ r.hit_count }}</td>
         <td class="mono">
-          {% if r.snippet_withheld %}
-          <span class="denied">quarantined &mdash; excerpt needs jobs.pdf.read.quarantined</span>
-          {% else %}&hellip;{{ r.snippet }}&hellip;{% endif %}
+          &hellip;{{ r.snippet }}&hellip;
         </td>
       </tr>
       {% endfor %}

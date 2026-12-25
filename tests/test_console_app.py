@@ -1029,9 +1029,9 @@ class TestReprocessAction:
 
 
 class TestSearchScreen:
-    def test_investigator_can_search_and_finds_the_sensitive_job(self, env):
+    def test_search_finds_the_sensitive_job_for_a_role_that_may_open_it(self, env):
         client = env["client"]
-        _login(client, "inv1")
+        _login(client, "admin1")
         resp = client.get("/search", params={"q": "4111"})
         assert resp.status_code == 200
         assert env["sensitive_job"][:12] in resp.text
@@ -1661,24 +1661,43 @@ class TestPendingReleaseStillCountsAsQuarantined:
 
 
 class TestQuarantinedTextIsNotLeakedBySearch:
-    """A search snippet is a raw slice of the document, so it belongs
-    behind the same gate as opening that document. Otherwise a quarantined
-    document's PDF was admin-only while its text was searchable by any
-    investigator — and because the snippet is centred on the match,
-    searching a word near a hit returned the very value that the
-    quarantine, the masking, and the admin-only dlp.reveal exist to
-    protect. That made the reveal gate optional.
+    """A search answers questions about a document's text, so it belongs
+    behind the same gate as opening that document. Withholding only the
+    excerpt was not enough: whether the document matched still said what
+    was in it, and lengthening the query one character at a time read the
+    whole value out.
     """
 
-    def test_an_investigator_gets_the_result_but_not_the_excerpt(self, env):
+    def test_a_match_in_a_quarantined_document_looks_like_no_match(self, env):
+        """The property itself: a right guess and a wrong one must be
+        indistinguishable, in the page, the CSV and every filter."""
         client = env["client"]
         _login(client, "inv1")
-        resp = client.get("/search", params={"q": "Card"})
+        for extra in ({}, {"disposition": "quarantine"}, {"flagged": "yes"}, {"format": "csv"}):
+            right = client.get("/search", params={"q": '"Card 4111"', **extra})
+            wrong = client.get("/search", params={"q": '"Card 4112"', **extra})
+            assert right.status_code == wrong.status_code == 200
+            assert env["sensitive_job"][:12] not in right.text
+            strip = lambda r: re.sub(  # noqa: E731
+                r"\d+\.\d\ds", "", r.text.replace("4111", "").replace("4112", "")
+            )
+            assert strip(right) == strip(wrong)
 
-        assert resp.status_code == 200
-        assert env["sensitive_job"][:12] in resp.text  # still findable
-        assert "4111 1111 1111 1111" not in resp.text  # but not readable
-        assert "jobs.pdf.read.quarantined" in resp.text  # and told why
+    def test_the_page_says_quarantined_documents_were_left_out(self, env):
+        client = env["client"]
+        _login(client, "inv1")
+        resp = client.get("/search", params={"q": "nothing-matches-this"})
+        assert "Quarantined documents are not searched" in resp.text
+        assert "jobs.pdf.read.quarantined" in resp.text
+
+        _login(client, "admin1")
+        resp = client.get("/search", params={"q": "nothing-matches-this"})
+        assert "Quarantined documents are not searched" not in resp.text
+
+    def test_the_quarantined_job_is_still_findable_in_the_jobs_list(self, env):
+        client = env["client"]
+        _login(client, "inv1")
+        assert env["sensitive_job"] in client.get("/jobs?disposition=quarantine").text
 
     def test_a_dlp_admin_still_sees_the_excerpt(self, env):
         client = env["client"]

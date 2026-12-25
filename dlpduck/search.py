@@ -118,10 +118,6 @@ class SearchResult:
     release_pending: bool = False
     source_name: str | None = None
     rule_ids: list[str] = field(default_factory=list)
-    # Set by the console when the viewer may not see this document's raw
-    # text (see app._is_contained). The library itself never withholds —
-    # the CLI runs as an OS user with no role to check.
-    snippet_withheld: bool = False
 
 
 @dataclass
@@ -236,6 +232,23 @@ LATEST_SQL = """
 """
 
 
+def _not_contained_sql(alias: str, quarantine_root: Path) -> tuple[list[str], list[Any]]:
+    """WHERE fragments that keep only documents outside quarantine, by the
+    console's rule (app._is_contained): the disposition, a pending release,
+    or a file sitting under the quarantine root whatever the row says. A
+    missing value counts as contained."""
+    # The recorded path may be written with the root as configured or as
+    # resolved, so both spellings are refused.
+    prefixes = sorted({f"{quarantine_root}/", f"{quarantine_root.resolve()}/"})
+    where = [
+        f"coalesce({alias}.disposition, 'quarantine') <> 'quarantine'",
+        f"NOT coalesce({alias}.release_pending, false)",
+        f"{alias}.archive_path IS NOT NULL",
+        *(f"NOT starts_with({alias}.archive_path, ?)" for _ in prefixes),
+    ]
+    return where, list(prefixes)
+
+
 def search(
     content_root: Path,
     index_root: Path,
@@ -248,7 +261,18 @@ def search(
     offset: int = 0,
     *,
     filters: IndexFilters | None = None,
+    exclude_contained: Path | None = None,
 ) -> SearchResponse:
+    """Run a full-text search.
+
+    `exclude_contained` is the quarantine root, given when the caller may
+    not open quarantined documents: those are then not searched at all.
+    Hiding only the excerpt was not enough, because whether a document
+    matches is itself an answer about its text, and asking for "Card 4",
+    "Card 41", "Card 411" reads a value out one character at a time. It
+    is part of the query, so counts and paging give nothing away either.
+    The CLI runs as an OS user with no role to check and leaves it unset.
+    """
     if offset < 0:
         raise SearchError("offset must be nonnegative")
     if start and end and start > end:
@@ -285,6 +309,10 @@ def search(
     if end is not None:
         where.append("c.dt <= ?")
         params.append(end)
+    if exclude_contained is not None:
+        contained_where, contained_params = _not_contained_sql("i", exclude_contained)
+        where += contained_where
+        params += contained_params
     index_where, index_params = filters.sql("i")
     where += index_where
     params += index_params

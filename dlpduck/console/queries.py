@@ -11,8 +11,8 @@ Permissions follow what each result exposes, not the page it is on:
 
 - the jobs list shows index metadata (`jobs.list`); filtering it by rule
   reveals which rules matched, so that filter needs `dlp.hits.read`;
-- search returns slices of raw text (`jobs.text.read`), withheld for a
-  contained document unless the viewer may open quarantined PDFs;
+- search matches and shows raw text (`jobs.text.read`), and leaves a
+  contained document out unless the viewer may open quarantined PDFs;
 - correlating from a digest shows masked hits only (`dlp.hits.read`);
 - looking up a typed value is a membership test on flagged values, so it
   is gated like text search (`jobs.text.read`) and audited the same way.
@@ -234,8 +234,13 @@ def register(
         # slice of raw full_text, the same content that gate protects
         # everywhere else, so Viewer/Auditor don't get a search box.
         exporting = format == "csv"
+        # A result says the document contains the search terms, so for a
+        # quarantined document even the bare match needs the permission
+        # that opens it (dlpduck.search.search, exclude_contained).
+        may_search_contained = has_permission(set(user.roles), "jobs.pdf.read.quarantined")
         context: dict[str, Any] = {
             "user": user,
+            "may_search_contained": may_search_contained,
             "response": None,
             "error": None,
             "page": page,
@@ -267,24 +272,21 @@ def register(
                 pipeline.content_root, pipeline.index_root, q, start=start_d, end=end_d,
                 limit=EXPORT_LIMIT if exporting else PAGE_SIZE,
                 offset=0 if exporting else (page - 1) * PAGE_SIZE, filters=filters,
+                exclude_contained=(
+                    None if may_search_contained else config.destination.quarantine
+                ),
             )
         except (SearchError, QueryTimeout) as exc:
             context["error"] = str(exc)
             return templates.TemplateResponse(request, "search.html", context)
 
-        # A snippet is a raw slice of the document, so it belongs behind the
-        # same gate as opening that document. Without this, a quarantined
-        # document's PDF was admin-only while its text was searchable by any
-        # investigator — and since the snippet is centred on the match,
-        # searching a word near a hit returned the very value the
-        # quarantine, the masking, and the admin-only dlp.reveal all exist
-        # to protect. The result itself still shows (finding a quarantined
-        # document is the investigator's job); only the excerpt is withheld.
-        if not has_permission(set(user.roles), "jobs.pdf.read.quarantined"):
-            for result in response.results:
-                if is_contained(result.disposition, result.archive_path, result.release_pending):
-                    result.snippet = ""
-                    result.snippet_withheld = True
+        if not may_search_contained:
+            # The query already left these out. Checked again by the rule
+            # that gates the PDF itself, which also follows symlinks.
+            response.results = [
+                r for r in response.results
+                if not is_contained(r.disposition, r.archive_path, r.release_pending)
+            ]
         # "Who searched everything, and for what" stays answerable. Query
         # recording follows console.audit_search_terms: the private default
         # stores a keyed digest; deployments can choose readable terms.
@@ -298,6 +300,7 @@ def register(
                                        "flagged": flagged}.items() if v} or None,
             range=[start_d.isoformat() if start_d else None, end_d.isoformat() if end_d else None],
             unbounded=response.unbounded,
+            quarantine_searched=may_search_contained,
             results=len(response.results),
             export=exporting,
         )
@@ -310,7 +313,7 @@ def register(
                  "snippet"],
                 ([r.received_at.isoformat(), r.job_id, names.get(r.job_id, ""), r.disposition,
                   r.highest_severity or "", r.hit_count,
-                  "[withheld]" if r.snippet_withheld else r.snippet] for r in response.results),
+                  r.snippet] for r in response.results),
             )
         context["response"] = response
         context["names"] = names

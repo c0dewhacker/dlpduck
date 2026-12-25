@@ -176,6 +176,17 @@ def _last_parseable_event(path: Path, chunk: int = 65536) -> dict[str, Any] | No
         window *= 4
 
 
+def _ends_with_newline(path: Path) -> bool:
+    """Can a new record be appended to this file as a line of its own?
+    True for an empty file, which has no line to run into."""
+    with open(path, "rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        if size == 0:
+            return True
+        f.seek(size - 1)
+        return f.read(1) == b"\n"
+
+
 class AuditLog:
     """Appends events to `root/dt=YYYY-MM-DD/events.jsonl`, one file per day.
 
@@ -358,7 +369,12 @@ class AuditLog:
             # terms, and has no purge path.
             fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
-                f.write(_canonical(event) + "\n")
+                # A crash mid-write leaves a last line with no newline.
+                # Appending straight onto it would fuse this event with the
+                # torn one, and both would be unreadable. Ending the torn
+                # line first costs only that line, which verify() reports.
+                lead = "" if _ends_with_newline(path) else "\n"
+                f.write(lead + _canonical(event) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
             return event
