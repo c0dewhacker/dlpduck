@@ -64,12 +64,16 @@ class TestExport:
         assert _csv_cell("+1") == "'+1" and _csv_cell("@SUM(A1)") == "'@SUM(A1)"
         assert _csv_cell("ordinary.pdf") == "ordinary.pdf"
 
-    def test_search_export_withholds_contained_snippets(self, env):  # noqa: F811
+    def test_search_export_leaves_out_contained_documents(self, env):  # noqa: F811
         client = env["client"]
         _login(client, "inv1")
+        _header, *rows = _rows(client.get("/search?q=card&format=csv"))
+        assert rows == []
+
+        _login(client, "admin1")
         header, *rows = _rows(client.get("/search?q=card&format=csv"))
         [row] = rows
-        assert row[header.index("snippet")] == "[withheld]"
+        assert "4111" in row[header.index("snippet")]
 
 
 class TestSearchFilters:

@@ -642,6 +642,13 @@ def create_app(config: Config, pipeline: Pipeline) -> FastAPI:
     ) -> HTMLResponse | RedirectResponse:
         throttle = app.state.login_throttle
         client = request.client.host if request.client else ""
+        # Labelled, so that typing an address into the username box cannot
+        # lock out that address; digested, so that a huge username costs
+        # the table no more than a short one.
+        keys = (
+            "user:" + hashlib.sha256(username.encode("utf-8")).hexdigest(),
+            f"client:{client}" if client else "",
+        )
 
         def _refuse(message: str, status_code: int):
             # Deliberately the same message whichever way it failed: "that
@@ -659,18 +666,19 @@ def create_app(config: Config, pipeline: Pipeline) -> FastAPI:
                 status_code=status_code,
             )
 
-        if throttle.is_locked(username, client):
+        if not throttle.begin_attempt(*keys):
             # Checked before authenticate(), so a locked-out caller never
             # reaches the argon2 work — the point is to stop paying for
-            # attempts, not just to stop believing them.
-            pipeline.audit.append(
-                "auth.throttled", **_attempted_actor(username), client=client, method="local"
-            )
+            # attempts, not just to stop believing them. Audited once per
+            # lockout, not once per refused request.
+            if throttle.claim_report(*keys):
+                pipeline.audit.append(
+                    "auth.throttled", **_attempted_actor(username), client=client, method="local"
+                )
             return _refuse("Too many failed attempts. Try again shortly.", 429)
 
         account = app.state.user_store.authenticate(username, password)
         if account is None:
-            throttle.record_failure(username, client)
             # Who tried to get in, and failed, is exactly as auditable as
             # what they did once inside. Without it a brute-force campaign
             # leaves no trace in the one record an auditor actually reads.
@@ -679,7 +687,7 @@ def create_app(config: Config, pipeline: Pipeline) -> FastAPI:
             )
             return _refuse("Invalid username or password.", 401)
 
-        throttle.record_success(username, client)
+        throttle.record_success(*keys)
         establish_session(request, account.username, account.roles)
         pipeline.audit.append(
             "auth.succeeded",
@@ -978,9 +986,18 @@ def create_app(config: Config, pipeline: Pipeline) -> FastAPI:
             # response can no longer show it inline — recorded as an
             # audit event instead, which the job's own timeline already
             # surfaces on the next visit.
+            #
+            # The request is audited here, before the work is queued, so a
+            # purge made while it waits is known to be the later decision.
+            requested = pipeline.audit.append(
+                "reprocess.requested", job_id=job_id, mode=mode, actor=user.username
+            )
+
             def _commit() -> None:
                 try:
-                    reprocessor.commit(job_ids=[job_id], mode=checked_mode)
+                    reprocessor.commit(
+                        job_ids=[job_id], mode=checked_mode, requested=requested
+                    )
                 except AssessmentExists:
                     pipeline.audit.append(
                         "reprocess.conflict",

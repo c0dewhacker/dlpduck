@@ -28,10 +28,10 @@ vulnerability:
 | Property | Meaning |
 |---|---|
 | Raw matches are never stored | A DLP hit records a masked form and a keyed HMAC. Any path that persists, logs, or forwards the cleartext of a match is a bug. |
-| Raw document text follows the document | If a role may not open a document, no other screen may serve raw text from it — search excerpts included. |
+| Raw document text follows the document | If a role may not open a document, no other screen may serve raw text from it — search included, both its excerpts and whether the document matched. |
 | Cleartext reveal is privileged, audited, and verified | Only `dlp.reveal` re-derives a value; every reveal appends an audit event; and a re-derived value is displayed only if it reproduces the masked form recorded at scan time. |
 | Role boundaries hold | An auditor must not reach document text or PDFs; a viewer must not reach hit details; only `dlp_admin` reaches quarantined PDFs and cleartext. A document awaiting release still counts as quarantined. |
-| Purge deletes what it says, and it stays deleted | A soft purge removes content and nothing else; a hard purge also removes the PDF. Neither rewrites the index row or the audit trail — and no recovery path puts purged content back. |
+| Purge deletes what it says, and it stays deleted | A soft purge removes content and nothing else; a hard purge also removes the PDF. Neither rewrites the index row or the audit trail — and no recovery path or bulk reprocess puts purged content back. Only reprocessing that one job by name does, and that is audited. |
 | Deletions are never invisible | Purge and retention record intent before acting, so an interrupted deletion still leaves evidence it began. |
 | The audit chain is tamper-evident | Editing or removing an event must make `dlpduck verify-audit` fail, except through a recorded trim checkpoint. |
 | Ingestion is bounded | A crafted PDF must not be able to exhaust memory, pin a core indefinitely, or read files outside the drop folder. |
@@ -68,9 +68,9 @@ matter in your deployment:
   On a filesystem that does not implement `flock` (some NFSv3 setups), that
   degrades to the single-writer assumption it replaced, and interleaved appends
   would break the chain. Keep `work_dir` on local disk or NFSv4.
-- **Recovery reads purges from the audit trail.** `dlpduck reindex` refuses to
-  re-extract content for a job the trail records as purged, so a rebuild cannot
-  reverse an erasure. That depends on the purge record still being on disk: an
+- **Recovery reads purges from the audit trail.** `dlpduck reindex` and a bulk
+  `dlpduck reprocess --mode extract` refuse to store re-extracted content for a
+  job the trail records as purged, so neither can reverse an erasure. That depends on the purge record still being on disk: an
   install whose `retention.audit_days` is shorter than `retention.documents_days`
   can age out a `content.purged` event while its PDF survives, and a rebuild
   after that has no way to know. Keep the audit window at least as long as the

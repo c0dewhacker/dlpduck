@@ -23,7 +23,7 @@ import secrets
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from argon2 import PasswordHasher
@@ -104,6 +104,14 @@ class LocalUserStore:
         return sorted(self._by_username.values(), key=lambda u: u.username)
 
 
+@dataclass
+class _Failures:
+    """One key's recent failures, and whether its lockout is audited yet."""
+
+    times: deque[float] = field(default_factory=deque)
+    reported: bool = False
+
+
 class LoginThrottle:
     """Refuses further login attempts for a key that has failed too often
     in the recent past.
@@ -131,35 +139,93 @@ class LoginThrottle:
     def __init__(self, max_failures: int, lockout_seconds: int):
         self.max_failures = max_failures
         self.lockout_seconds = lockout_seconds
-        self._failures: dict[str, deque[float]] = {}
+        # Ordered by most recent failure, oldest first: record_failure
+        # re-inserts a key at the end, which is what _evict relies on.
+        self._failures: dict[str, _Failures] = {}
         self._lock = threading.Lock()
 
-    def _recent(self, key: str, now: float) -> deque[float]:
-        window = self._failures.setdefault(key, deque())
+    def _count(self, key: str, now: float) -> int:
+        """Failures still inside the window. Never creates an entry: this
+        runs for every anonymous attempt, so remembering each name merely
+        asked about would let a locked-out caller grow the table for free."""
+        entry = self._failures.get(key)
+        if entry is None:
+            return 0
         cutoff = now - self.lockout_seconds
-        while window and window[0] < cutoff:
-            window.popleft()
-        return window
+        while entry.times and entry.times[0] < cutoff:
+            entry.times.popleft()
+        if not entry.times:
+            del self._failures[key]
+            return 0
+        return len(entry.times)
+
+    def _locked(self, keys: tuple[str, ...], now: float) -> list[str]:
+        return [k for k in keys if k and self._count(k, now) >= self.max_failures]
+
+    def _record(self, keys: tuple[str, ...], now: float) -> None:
+        for key in keys:
+            if not key:
+                continue
+            self._count(key, now)  # drops what has expired
+            entry = self._failures.pop(key, None) or _Failures()
+            entry.times.append(now)
+            entry.reported = False
+            self._failures[key] = entry
+        if len(self._failures) > self._MAX_TRACKED:
+            self._evict(now)
+
+    def _evict(self, now: float) -> None:
+        """Hold the table to _MAX_TRACKED whatever is in it. A spray of
+        usernames that never succeed is what grows it, and inside one
+        lockout window none of those entries has expired. The oldest go
+        first, and a key that is locked out goes only when every key is:
+        otherwise flooding the table would be a way to lift a lockout."""
+        for key in list(self._failures):
+            self._count(key, now)
+        excess = len(self._failures) - self._MAX_TRACKED
+        if excess <= 0:
+            return
+        unlocked = [
+            k for k, e in self._failures.items() if len(e.times) < self.max_failures
+        ]
+        for key in unlocked[:excess]:
+            del self._failures[key]
+        for key in list(self._failures)[: max(0, excess - len(unlocked))]:
+            del self._failures[key]
 
     def is_locked(self, *keys: str) -> bool:
+        with self._lock:
+            return bool(self._locked(keys, time.monotonic()))
+
+    def begin_attempt(self, *keys: str) -> bool:
+        """Claim one attempt, or return False if any key is locked out.
+
+        The attempt counts as a failure from the start and
+        record_success() clears it. Checking first and counting only after
+        the password was verified let every request that arrived during
+        that verification through, so the limit did not bound the argon2
+        work a burst could cause."""
         now = time.monotonic()
         with self._lock:
-            return any(len(self._recent(k, now)) >= self.max_failures for k in keys if k)
+            if self._locked(keys, now):
+                return False
+            self._record(keys, now)
+            return True
+
+    def claim_report(self, *keys: str) -> bool:
+        """True once per lockout, for the caller to audit it. The trail is
+        permanent and each append is an fsync, so an event per refused
+        request would let an anonymous caller fill the disk."""
+        now = time.monotonic()
+        with self._lock:
+            fresh = [k for k in self._locked(keys, now) if not self._failures[k].reported]
+            for key in fresh:
+                self._failures[key].reported = True
+            return bool(fresh)
 
     def record_failure(self, *keys: str) -> None:
-        now = time.monotonic()
         with self._lock:
-            for key in keys:
-                if key:
-                    self._recent(key, now).append(now)
-            # Bounded here rather than on success, because the case that
-            # grows this table is a spray of usernames that never succeed:
-            # the memory exhaustion this class exists to prevent, arriving
-            # by another road. Expired entries hold no state worth keeping
-            # — is_locked() would have discarded them anyway.
-            if len(self._failures) > self._MAX_TRACKED:
-                for key in [k for k in list(self._failures) if not self._recent(k, now)]:
-                    del self._failures[key]
+            self._record(keys, time.monotonic())
 
     def record_success(self, *keys: str) -> None:
         """Clears the counters, so an operator who mistypes a password four
