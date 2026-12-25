@@ -44,6 +44,7 @@ from dlpduck.index import AssessmentExists
 from dlpduck.masking import mask
 from dlpduck.pipeline import Pipeline
 from dlpduck.reprocess import Reprocessor, index_stats, latest_index_rows, parse_mode
+from dlpduck.types import printable_name
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -110,6 +111,17 @@ def _first_seen(job: dict[str, Any], receipts: list[dict[str, Any]]) -> date | N
         except (KeyError, TypeError, ValueError):
             return None
     return min(dates)
+
+
+def _encodable(value: Any) -> Any:
+    """Every value a template prints passes through here (Jinja's
+    `finalize`). Untouched unless it holds a lone surrogate, so markup
+    already marked safe stays so, and text is still escaped afterwards."""
+    if isinstance(value, str) and not value.isascii():
+        cleaned = printable_name(value)
+        if cleaned != value:
+            return type(value)(cleaned)
+    return value
 
 
 def _json_or_empty(raw: Any) -> dict[str, Any]:
@@ -231,6 +243,10 @@ def create_app(config: Config, pipeline: Pipeline) -> FastAPI:
     # route having to compute and pass that set itself.
     templates.env.globals["has_permission"] = has_permission
     templates.env.globals["app_version"] = __version__
+    # Records written before names were cleaned on the way in (the audit
+    # trail cannot be rewritten), and metadata values, may still hold text
+    # that cannot be encoded. One of those must not take a page down.
+    templates.env.finalize = _encodable
     reprocessor = Reprocessor(pipeline)
     failures = FailureQueue(pipeline)
 

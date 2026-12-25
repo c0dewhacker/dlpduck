@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import shutil
+import stat as stat_module
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -32,6 +33,7 @@ from dlpduck.types import (
     DocumentTooLarge,
     JobContext,
     UnsafeSourceFile,
+    printable_name,
 )
 
 logger = logging.getLogger("dlpduck.pipeline")  # one logger for the whole pipeline, however it is split
@@ -71,7 +73,9 @@ def _read_bounded_with_stat(
     semi-trusted folder still cost the daemon `limit` bytes of memory
     before it was turned away. The bounded read stays for the file that
     passes the stat and then grows."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # O_NONBLOCK so that opening a named pipe returns instead of waiting for
+    # a writer that never comes; it changes nothing for a regular file.
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -83,6 +87,9 @@ def _read_bounded_with_stat(
     except BaseException:
         os.close(fd)
         raise
+    if not stat_module.S_ISREG(stat.st_mode):
+        os.close(fd)
+        raise UnsafeSourceFile(f"{path} is not a regular file")
     if stat.st_size > limit:
         os.close(fd)
         return None, stat
@@ -223,11 +230,12 @@ class PipelineIntake(PipelineBase):
                     )
         receipt_metadata = allowlist(receipt_metadata, self.config.source.metadata_fields)
         self.operations.receipt(
-            receipt_id, job_id, received_at.isoformat(), pdf_path.name, self.config.source.name
+            receipt_id, job_id, received_at.isoformat(), printable_name(pdf_path.name), self.config.source.name
         )
         self.operations.receipt_metadata(job_id, receipt_id, receipt_metadata)
         self.operations.finish_receipt(job_id, receipt_id, "duplicate")
-        self.audit.append(event, job_id=job_id, receipt_id=receipt_id, source_name=pdf_path.name)
+        self.audit.append(event, job_id=job_id, receipt_id=receipt_id,
+                          source_name=printable_name(pdf_path.name))
         _unlink_if_same(pdf_path, opened_pdf)
         if metadata_path is not None:
             if opened_metadata is not None:
@@ -262,7 +270,7 @@ class PipelineIntake(PipelineBase):
         # otherwise be followed straight through to whatever it points at,
         # and that file's contents would end up extracted into the content
         # store — searchable, and downloadable through the console.
-        logger.debug("claiming %s (source=%s)", pdf_path.name, self.config.source.name)
+        logger.debug("claiming %s (source=%s)", printable_name(pdf_path.name), self.config.source.name)
         if source is None:
             source = self._read_source(pdf_path)
         pdf_bytes, opened_pdf = source.data, source.opened
@@ -320,7 +328,7 @@ class PipelineIntake(PipelineBase):
         receipt_id = uuid.uuid4().hex
         received_at = datetime.now(UTC)
         manifest: dict[str, Any] = {"receipt_id": receipt_id, "received_at": received_at.isoformat(),
-                    "filename": pdf_path.name, "source_name": self.config.source.name,
+                    "filename": printable_name(pdf_path.name), "source_name": self.config.source.name,
                     "steps": [], "version": MANIFEST_VERSION}
         if origin is not None:
             manifest["origin"] = origin
@@ -339,7 +347,7 @@ class PipelineIntake(PipelineBase):
             # wrote, so what it was converted from is part of the record.
             self.audit.append(
                 "document.converted", job_id=job_id, receipt_id=receipt_id,
-                filename=pdf_path.name, **origin,
+                filename=manifest["filename"], **origin,
             )
 
         # Read the PDF's own Info dictionary first; a companion

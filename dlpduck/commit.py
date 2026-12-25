@@ -27,6 +27,7 @@ from dlpduck.types import (
     AUDIT_HIT_FIELDS,
     JobContext,
     hit_record,
+    printable_name,
 )
 
 logger = logging.getLogger("dlpduck.pipeline")  # one logger for the whole pipeline, however it is split
@@ -53,6 +54,7 @@ class PipelineCommit(PipelineIntake):
             "metadata": ctx.metadata,
             "audit_fields": ctx.audit_fields,
             "ruleset_version": self.ruleset_version,
+            "supersedes_seq": ctx.supersedes_seq,
         }
         self._checkpoint(ctx, manifest, "assessed")
 
@@ -132,14 +134,22 @@ class PipelineCommit(PipelineIntake):
         self._checkpoint(ctx, manifest, "audit")
 
         if "stores" not in manifest["steps"]:
+            # Set when this document was assessed before and its PDF has
+            # since been deleted (see PipelineStaged._finish_staged): the
+            # new assessment follows the old one rather than tying with it.
+            supersedes = manifest["assessment"].get("supersedes_seq")
             write_index_row(
                 self.index_root,
                 ctx,
                 archive_path=str(dest_path),
-                assessment_seq=1,
+                assessment_seq=(supersedes or 0) + 1,
                 ruleset_version=manifest["assessment"]["ruleset_version"],
-                supersedes_seq=None,
+                supersedes_seq=supersedes,
             )
+            if supersedes is not None:
+                # Text can outlive a missing PDF, in the old arrival's
+                # partition; two rows for one job would both be searched.
+                delete_content_file(self.content_root, ctx.job_id)
             write_content_row(self.content_root, ctx)
             self._checkpoint(ctx, manifest, "stores")
 
@@ -230,7 +240,9 @@ class PipelineCommit(PipelineIntake):
         # claim() just refused to do. (`shutil.move` below relocates the
         # link itself rather than its target, for the same reason.)
         stat = pdf_path.lstat()
-        fingerprint = f"{pdf_path.name}:{stat.st_size}:{stat.st_mtime_ns}".encode()
+        name = printable_name(pdf_path.name)
+        detail = printable_name(detail)  # usually quotes the path
+        fingerprint = f"{name}:{stat.st_size}:{stat.st_mtime_ns}".encode()
         job_id = hashlib.blake2b(fingerprint, digest_size=16).hexdigest()
         received_at = datetime.now(UTC)
 
@@ -246,7 +258,7 @@ class PipelineCommit(PipelineIntake):
                     "job_id": job_id,
                     "reason": reason,
                     "detail": detail,
-                    "source_name": pdf_path.name,
+                    "source_name": name,
                     "received_at": received_at.isoformat(),
                 },
                 indent=2,
@@ -257,10 +269,10 @@ class PipelineCommit(PipelineIntake):
             job_id=job_id,
             reason=reason,
             detail=detail,
-            source_name=pdf_path.name,
+            source_name=name,
             size_bytes=stat.st_size,
         )
-        logger.warning("refused %s at claim (%s) — moved to %s", pdf_path.name, reason, failed_root)
+        logger.warning("refused %s at claim (%s) — moved to %s", name, reason, failed_root)
         return failed_root / "document.pdf"
 
     @serialized
